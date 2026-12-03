@@ -37,7 +37,7 @@ CRM-рабочее пространство для заявок, контакт�
 - GitHub Actions: `ci.yml` (lint, typecheck, unit, integration, build, Docker Compose smoke) и `e2e.yml` (`workflow_dispatch`, PostgreSQL, seed, Playwright, artifacts, mock AI); локально эти workflows не запускались.
 - Реальный n8n + Telegram runtime и локальный Docker Compose остаются **BLOCKED** (нет credentials/Docker в текущем окружении). Docker проверяется в CI job `docker`.
 - В прогоне 2026-11-23 реальный AI-провайдер и n8n не вызывались: использовался mock AI и только локальная тестовая БД.
-- MANAGER allow/deny не покрыт E2E, визуальный checklist не подписан — полный приёмочный PASS не заявляется.
+- MANAGER allow/deny покрыт E2E, визуальный checklist не подписан — полный приёмочный PASS не заявляется.
 - Демонстрационный сценарий: `docs/DEMO.md`.
 
 ## Стек
@@ -159,6 +159,13 @@ docker compose --env-file .env.docker --profile automation up -d
 
 Демо-данные: 1 Workspace, 3 пользователя, 10 контактов, 20 заявок, 15 задач, 2 интеграции (NOT_CONFIGURED). Все заявки и задачи имеют префикс `[DEMO]`, Dashboard показывает баннер `Demo data`. Повторный seed не создаёт дублей и обновляет заголовки старых demo-записей до формата `[DEMO]`. Без `SEED_ADMIN_PASSWORD` seed завершается ошибкой.
 
+### Как прогнать E2E локально
+
+- `pnpm test:e2e` требует `TEST_DATABASE_URL`: без него fail-closed guard отвергает запуск, а не подставляет dev-БД.
+- Тестовая БД (`54329/bizpilot_test`) должна быть засеяна тем же паролем, что `SEED_ADMIN_PASSWORD` в `.env.test`, иначе вход в E2E падает с `CredentialsSignin`.
+- `playwright.config.ts` читает `.env`, поэтому `SEED_ADMIN_PASSWORD` передайте явно или синхронизируйте `.env` с `.env.test`.
+- Тестовая БД не должна смешиваться с dev-БД `5432/bizpilot`.
+
 ## AI-провайдер
 
 Поддерживается любой OpenAI-compatible endpoint. Пример для Yandex AI Studio:
@@ -233,7 +240,7 @@ Docker. Файл `n8n/workflows/lead_created_notification.json` — **draft дл
 | Runtime smoke     | `next start` + `GET /login`, `/api/ai/health` | PASS: `200`/`200`; сервер остановлен после проверки                |
 | Unit              | `pnpm test:unit`                       | PASS, 271 тест / 26 файлов                                                |
 | Integration       | `pnpm test:integration`                | PASS, 49 тестов / 7 файлов (два прогона подряд)                           |
-| E2E               | `pnpm test:e2e`                        | PASS, 12/12 сценариев (mock AI, Chromium)                                 |
+| E2E               | `pnpm test:e2e`                        | PASS, 22/22 сценариев (mock AI, Chromium)                                 |
 | Workspace audit   | `scripts/audit-workspace-relations.ts` | PASS: 0 cross-workspace / 0 missing                                       |
 
 Все проверки выполнены на изолированном временном кластере PostgreSQL 16

@@ -10,6 +10,13 @@
  * refuses to delete anything unless the target is proven to be the isolated
  * test database, and it only ever deletes by `workspaceId` for workspaces that
  * a suite explicitly registered.
+ *
+ * Which hosts and ports count as "the isolated test database" is decided in one
+ * place only: `assertIsolatedTestDatabase()` in ./test-database-guard. That
+ * guard accepts any loopback or dedicated test-service host, so the same helper
+ * works for the local cluster (`127.0.0.1:54329`) and for the CI service
+ * (`localhost:5432`). Pinning a literal host or port here would duplicate that
+ * rule and break the other environment.
  */
 import { prisma } from "@/lib/database/prisma";
 import { assertIsolatedTestDatabase } from "./test-database-guard";
@@ -19,10 +26,8 @@ export type FixtureScope = {
   workspaceIds: string[];
 };
 
-/** Columns that carry a Workspace reference, cheapest-first for narrowing. */
+/** Fixture tree names that must exist no matter which cluster runs the suite. */
 const EXPECTED = {
-  host: "127.0.0.1",
-  port: "54329",
   database: "bizpilot_test",
 } as const;
 
@@ -30,7 +35,7 @@ function fail(message: string): never {
   throw new Error(`Fixture scope: ${message}`);
 }
 
-function parseTarget(url: string): { host: string; port: string; database: string } {
+function parseDatabaseName(url: string): string {
   let parsed: URL;
 
   try {
@@ -39,37 +44,28 @@ function parseTarget(url: string): { host: string; port: string; database: strin
     fail("DATABASE_URL is not a valid URL; refusing to delete fixtures.");
   }
 
-  return {
-    host: parsed.hostname.toLowerCase(),
-    port: parsed.port || "5432",
-    database: decodeURIComponent(parsed.pathname.replace(/^\/+/, "")),
-  };
+  return decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
 }
 
 /**
  * Verifies the effective environment is the isolated test target.
  *
- * The first step delegates to the project guard so the rules stay in exactly
- * one place. The second step adds the pinned port/host check that the guard
- * deliberately leaves configurable (it accepts any local host).
+ * Host, port and marker rules live in `assertIsolatedTestDatabase()` and are
+ * not repeated here -- that guard is the single source of truth for which
+ * targets are safe to delete from. What this module adds on top is the exact
+ * database name the integration fixtures expect: it catches a typo or a
+ * swapped `.env.test` value that the guard's generic "test marker" check would
+ * still accept, and it matches `ensureLiveTestDatabase()` below.
  */
 function assertSafeFixtureTarget(): void {
   assertIsolatedTestDatabase();
 
   const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
-  const target = parseTarget(databaseUrl);
+  const database = parseDatabaseName(databaseUrl);
 
-  if (target.host !== EXPECTED.host) {
-    fail(`host must be ${EXPECTED.host} (got ${target.host}); refusing to delete fixtures.`);
-  }
-
-  if (target.port !== EXPECTED.port) {
-    fail(`port must be ${EXPECTED.port} (got ${target.port}); refusing to delete fixtures.`);
-  }
-
-  if (target.database !== EXPECTED.database) {
+  if (database !== EXPECTED.database) {
     fail(
-      `database must be ${EXPECTED.database} (got ${target.database}); refusing to delete fixtures.`,
+      `database must be ${EXPECTED.database} (got ${database}); refusing to delete fixtures.`,
     );
   }
 }
