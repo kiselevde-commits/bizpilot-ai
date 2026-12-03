@@ -53,3 +53,5 @@ prisma/*.db-journal
 # local tooling and review artifacts
 .opencode/
 artifacts/
+.env.test
+.pg-test/

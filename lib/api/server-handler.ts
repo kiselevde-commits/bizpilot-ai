@@ -1,7 +1,7 @@
 import "server-only";
 import { NextResponse } from "next/server";
-import { AppError } from "@/lib/errors";
 import { handleApiError } from "@/lib/api/handle-error";
+import { apiFailure } from "@/lib/api/envelope";
 import { rateLimit } from "@/lib/security/rate-limit";
 
 export type ServerHandlerContext = {
@@ -27,27 +27,37 @@ export function buildRateLimitKey(prefix: string, ip: string, userId?: string): 
   return userId ? `${prefix}:user:${userId}` : `${prefix}:ip:${ip}`;
 }
 
-export function checkRateLimit(
-  key: string,
-  limit: number,
-  windowMs: number,
-): { allowed: boolean; retryAfterSeconds: number } {
-  const result = rateLimit(key, limit, windowMs);
-
-  if (!result.allowed) {
-    throw new AppError("RATE_LIMITED", "Слишком много запросов. Попробуйте позже.", {
-      status: 429,
-      details: { retryAfterSeconds: result.retryAfterSeconds },
-    });
-  }
-
-  return { allowed: result.allowed, retryAfterSeconds: result.retryAfterSeconds };
-}
-
 export function rateLimitHeaders(retryAfterSeconds: number): Record<string, string> {
   return {
     "Retry-After": String(retryAfterSeconds),
   };
+}
+
+/**
+ * Returns a ready 429 response when the bucket is exhausted. Route handlers use
+ * this instead of throwing so the `Retry-After` header survives generic error
+ * conversion.
+ */
+export function enforceRateLimit(
+  key: string,
+  limit: number,
+  windowMs: number,
+): Response | null {
+  const result = rateLimit(key, limit, windowMs);
+
+  if (result.allowed) {
+    return null;
+  }
+
+  return NextResponse.json(
+    apiFailure("RATE_LIMITED", "Слишком много запросов. Попробуйте позже.", {
+      retryAfterSeconds: result.retryAfterSeconds,
+    }),
+    {
+      status: 429,
+      headers: rateLimitHeaders(result.retryAfterSeconds),
+    },
+  );
 }
 
 export function jsonErrorResponse(code: string, message: string, status: number): Response {

@@ -3,7 +3,21 @@ type Bucket = {
   resetAt: number;
 };
 
-const buckets = new Map<string, Bucket>();
+/**
+ * The buckets live on `globalThis`, not in module scope.
+ *
+ * `next dev` compiles every route handler into its own bundle, so module-level
+ * state is duplicated per route: a user's budget would then count only the calls
+ * that reached the same route, and the documented contract — one bucket per user
+ * across the whole `proposals` group — would silently break. A process-wide map
+ * is what the limiter is specified to be, and it keeps the test-only reset
+ * effective for every route instead of only the one that served it.
+ */
+const globalStore = globalThis as typeof globalThis & {
+  __bizpilotRateLimitBuckets?: Map<string, Bucket>;
+};
+
+const buckets = (globalStore.__bizpilotRateLimitBuckets ??= new Map<string, Bucket>());
 
 export type RateLimitResult = {
   allowed: boolean;
