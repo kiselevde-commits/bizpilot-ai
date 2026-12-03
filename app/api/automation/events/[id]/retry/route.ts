@@ -7,7 +7,7 @@ import {
 } from "@/services/automation.service";
 import { jsonSuccess } from "@/lib/api/envelope";
 import { handleApiError } from "@/lib/api/handle-error";
-import { buildRateLimitKey, checkRateLimit } from "@/lib/api/server-handler";
+import { buildRateLimitKey, enforceRateLimit } from "@/lib/api/server-handler";
 import { getClientIp } from "@/lib/api/request-ip";
 import { assertSameOrigin } from "@/lib/api/origin";
 
@@ -23,11 +23,13 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
     const { id } = await context.params;
 
     assertSameOrigin(request, process.env.APP_BASE_URL ?? request.nextUrl.origin);
-    checkRateLimit(
+    const limited = enforceRateLimit(
       buildRateLimitKey("automation-retry", getClientIp(request), user.id),
       30,
       60_000,
     );
+
+    if (limited) return limited;
 
     await retryAutomationEvent(user, id);
 

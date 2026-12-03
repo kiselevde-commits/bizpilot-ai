@@ -3,7 +3,7 @@ import { requireUser } from "@/lib/auth/session";
 import { getAutomationStatus, queueAutomationDispatch } from "@/services/automation.service";
 import { jsonSuccess } from "@/lib/api/envelope";
 import { handleApiError } from "@/lib/api/handle-error";
-import { buildRateLimitKey, checkRateLimit } from "@/lib/api/server-handler";
+import { buildRateLimitKey, enforceRateLimit } from "@/lib/api/server-handler";
 import { getClientIp } from "@/lib/api/request-ip";
 
 export const dynamic = "force-dynamic";
@@ -12,11 +12,13 @@ export async function GET(request: NextRequest): Promise<Response> {
   try {
     const user = await requireUser();
 
-    checkRateLimit(
+    const limited = enforceRateLimit(
       buildRateLimitKey("automation-status", getClientIp(request), user.id),
       100,
       60_000,
     );
+
+    if (limited) return limited;
 
     queueAutomationDispatch();
 
