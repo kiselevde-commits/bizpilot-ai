@@ -55,3 +55,4 @@ prisma/*.db-journal
 artifacts/
 .env.test
 .pg-test/
+.gigatool/

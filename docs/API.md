@@ -1,6 +1,7 @@
 # API BizPilot AI
 
-**Версия:** этап 5 (2026-11-20).  
+**Версия:** Commercial Core phases 1–4 (2026-11-24).
+
 **Base URL:** `APP_BASE_URL` (локально `http://localhost:3000`).
 
 ## 1. Общие правила
@@ -40,13 +41,17 @@
 
 ### 1.3. Роли
 
-| Действие                                          |     ADMIN |   MANAGER | OPERATOR |
-| ------------------------------------------------- | --------: | --------: | -------: |
-| Leads/Contacts/Tasks: чтение, создание, изменение |        да |        да |       да |
-| Leads/Contacts/Tasks: удаление                    |        да |        да |      нет |
-| AI-анализ                                         |        да |        да |       да |
-| Automation events/status/retry                    |        да |        да |      нет |
-| Настройки интеграций                              | read-only | read-only |      нет |
+| Действие                                                         |     ADMIN |   MANAGER | OPERATOR |
+| ---------------------------------------------------------------- | --------: | --------: | -------: |
+| Leads/Contacts/Tasks/Companies: чтение, создание, изменение      |        да |        да |       да |
+| Leads/Contacts/Tasks/Companies: удаление                         |        да |        да |      нет |
+| Proposals: создание, изменение черновика, выпуск, новая редакция |        да |        да |       да |
+| Proposals: принятие, отклонение, истечение срока                 |        да |        да |      нет |
+| Orders: список, карточка, создание из КП, статус, срок           |        да |        да |      нет |
+| Orders: связанные заказы в Company/Contact/Proposal (read-only)  |        да |        да |      нет |
+| AI-анализ                                                        |        да |        да |       да |
+| Automation events/status/retry                                   |        да |        да |      нет |
+| Настройки интеграций                                             | read-only | read-only |      нет |
 
 ### 1.4. Пагинация и сортировка
 
@@ -66,16 +71,23 @@ Allow-list:
 
 - Leads: `createdAt`, `updatedAt`, `title`, `status`, `priority`, `leadScore`.
 - Contacts: `createdAt`, `updatedAt`, `name`, `company`, `status`.
+- Companies: `createdAt`, `updatedAt`, `name`, `status`.
+- Proposals: `createdAt`, `updatedAt`, `number`, `title`, `status`.
+- Orders: `createdAt`, `updatedAt`, `number`, `title`, `status`, `totalAmount`,
+  `dueDate`.
 - Tasks: `createdAt`, `updatedAt`, `title`, `status`, `priority`, `dueDate`.
 - Automation events: `createdAt`, `updatedAt`, `status`, `attempts`.
 
 ### 1.5. Лимиты body
 
-| Группа                     |  Лимит |
-| -------------------------- | -----: |
-| `/api/leads`, `/api/ai/*`  | 256 KB |
-| Остальные бизнес-endpoints |  64 KB |
-| `/api/webhooks/n8n`        |  64 KB |
+| Группа                                                       |  Лимит |
+| ------------------------------------------------------------ | -----: |
+| `/api/leads`, `/api/ai/*`                                    | 256 KB |
+| `/api/proposals`, `/api/proposals/:id` (JSON)                |   1 MB |
+| `/api/proposals/:id/{issue,accept,decline,expire,revisions}` |  16 KB |
+| `/api/orders` (POST), `/api/orders/:id` (PATCH)              |  16 KB |
+| Остальные бизнес-endpoints                                   |  64 KB |
+| `/api/webhooks/n8n`                                          |  64 KB |
 
 Проверяется `Content-Length` и фактическое число прочитанных байт. Превышение —
 `413 PAYLOAD_TOO_LARGE`. JSON endpoints требуют
@@ -92,7 +104,10 @@ Allow-list:
 | Automation retry         |   30 / мин | user id |
 | n8n webhook              | 1000 / мин | IP      |
 
-Ответ `429 RATE_LIMITED` содержит `Retry-After`.
+Ответ `429 RATE_LIMITED` содержит `Retry-After`. Create/update Company и
+Proposal (`POST /api/companies`, `PATCH /api/companies/:id`,
+`POST /api/proposals`, `PATCH /api/proposals/:id`) используют группу CRUD:
+100 запросов/мин на пользователя.
 
 ## 2. Аутентификация Auth.js
 
@@ -151,7 +166,38 @@ scalar ID; `tasks` в карточке Lead также фильтруются п
 - `AutomationEvent` не имеет FK на Lead и сохраняется для аудита/доставки;
 - при исторической Task другого Workspace удаление отклоняется с `409 CONFLICT` до любых изменений; чужие задачи не изменяются.
 
-## 4. Contacts
+## 4. Companies и Contacts
+
+### 4.1. Companies
+
+| Метод            | Path                 | Роли                       |
+| ---------------- | -------------------- | -------------------------- |
+| GET/POST         | `/api/companies`     | все                        |
+| GET/PATCH/DELETE | `/api/companies/:id` | все / delete ADMIN/MANAGER |
+
+Query: `page`, `limit`, `search`, `status`, `sort`. Поиск — по `name`,
+`legalName`, `inn`, `email`, `phone`.
+
+Создание/изменение: `name` (обязательно), `legalName`, `inn`, `kpp`, `ogrn`,
+`email`, `phone`, `website` (`http://`/`https://`), `legalAddress`,
+`actualAddress`, `bankName`, `bik`, `correspondentAccount`,
+`checkingAccount`, `notes`, `status` (`ACTIVE`/`INACTIVE`).
+
+Email/phone нормализуются, поиск по ним ограничен Workspace. Автоматическое
+объединение дублей Company не выполняется. Числовой ИНН принимается только
+длиной 10 или 12 цифр. При смене `name` у связанных контактов обновляется
+legacy-поле `Contact.company`; связь задаётся через `companyId`, а не текстом.
+
+`GET /api/companies/:id` возвращает `contacts` и `proposals` только из текущего
+Workspace. Связанные `orders` и счётчик `_count.orders` в списке возвращаются
+только ADMIN/MANAGER; для OPERATOR relation и счётчик не запрашиваются и
+отсутствуют в JSON. Остальные счётчики ограничены Workspace.
+
+Удаление организации, связанной с контактом, предложением или заказом, —
+`409 ENTITY_IN_USE`; сначала требуется явная отвязка. Чужой/несуществующий ID —
+`404 NOT_FOUND`.
+
+### 4.2. Contacts
 
 | Метод            | Path                | Роли                       |
 | ---------------- | ------------------- | -------------------------- |
@@ -160,18 +206,166 @@ scalar ID; `tasks` в карточке Lead также фильтруются п
 
 Query: `page`, `limit`, `search`, `status`, `sort`.
 
-Создание/изменение: `name` (обязательно), `company`, `email`, `phone`, `notes`,
-`status`, `force`.
+Создание/изменение: `name` (обязательно), `company`, `companyId`, `position`,
+`inn`, `address`, `email`, `phone`, `notes`, `status`, `force`. Для создания
+нужен хотя бы один из `email`/`phone`.
+
+`companyId` проверяется до записи и должен принадлежать текущему Workspace;
+несуществующая или чужая организация даёт `404 NOT_FOUND`. Явный `null`
+очищает связь. При чтении `companyEntity` возвращается только из текущего
+Workspace, иначе `companyId`/`companyEntity` равны `null`.
 
 Дубли проверяются внутри Workspace по нормализованным email/phone. При
 совпадении — `409 DUPLICATE_CONTACT` с кандидатами; повтор с `force=true`
-разрешён только после явного решения пользователя. Удаление связанного
-контакта — `409 ENTITY_IN_USE`.
+разрешён только после явного решения пользователя. Удаление контакта, связанного
+с заявкой, задачей, предложением или заказом, — `409 ENTITY_IN_USE`.
 
-`GET /api/contacts/:id` возвращает `leads` и `tasks` только из текущего
-Workspace; исторические связи с чужими записями не раскрываются.
+`GET /api/contacts/:id` возвращает `leads`, `tasks` и `proposals` только из
+текущего Workspace. Связанные `orders` и счётчик `_count.orders` в списке
+возвращаются только ADMIN/MANAGER; для OPERATOR order relation не запрашивается
+и отсутствует в JSON. Исторические связи с чужими записями не раскрываются.
 
-## 5. Tasks
+## 5. Коммерческие предложения
+
+### 5.1. Endpoints
+
+| Метод | Path                           | Роли          | Описание                         |
+| ----- | ------------------------------ | ------------- | -------------------------------- |
+| GET   | `/api/proposals`               | все           | Список                           |
+| POST  | `/api/proposals`               | все           | Создание черновика и редакции #1 |
+| GET   | `/api/proposals/:id`           | все           | Карточка, редакции, история      |
+| PATCH | `/api/proposals/:id`           | все           | Изменение текущего черновика     |
+| POST  | `/api/proposals/:id/issue`     | все           | Выпуск редакции                  |
+| POST  | `/api/proposals/:id/revisions` | все           | Новая редакция из выпущенной     |
+| POST  | `/api/proposals/:id/accept`    | ADMIN/MANAGER | Фиксация принятия                |
+| POST  | `/api/proposals/:id/decline`   | ADMIN/MANAGER | Отклонение                       |
+| POST  | `/api/proposals/:id/expire`    | ADMIN/MANAGER | Отметка истечения срока          |
+
+### 5.2. Создание и изменение
+
+Query `GET /api/proposals`: `page`, `limit`, `search` (по `number` и `title`),
+`status`, `companyId`, `contactId`, `sort`. `status`: `DRAFT`, `ISSUED`,
+`ACCEPTED`, `DECLINED`, `EXPIRED`.
+
+Создание:
+
+```json
+{
+  "number": null,
+  "title": "Внедрение CRM",
+  "description": "Комментарий для клиента",
+  "companyId": "uuid",
+  "contactId": "uuid",
+  "currency": "RUB",
+  "issueDate": "2026-11-24",
+  "validUntil": "2026-12-08",
+  "paymentTerms": "Оплата в течение 5 рабочих дней",
+  "notes": "Внутренние примечания",
+  "discountType": "PERCENT",
+  "discountValue": "5",
+  "taxMode": "EXCLUDED",
+  "taxRate": "20",
+  "items": [
+    {
+      "name": "Лицензия",
+      "description": null,
+      "unit": "шт.",
+      "quantity": "1",
+      "unitPrice": "120000",
+      "discountPercent": "0"
+    }
+  ]
+}
+```
+
+Правила:
+
+- обязателен хотя бы один из `companyId`/`contactId`; если указаны оба, контакт
+  должен принадлежать выбранной организации, иначе `400 VALIDATION_ERROR`;
+- `number` необязателен; иначе генерируется `КП-<год>-NNNN` в пределах Workspace;
+- `items` — от 1 до 100 позиций; итоги считаются на сервере;
+- `currency`: `RUB`, `USD`, `EUR`; по умолчанию — валюта Workspace;
+- `discountType`: `NONE`, `PERCENT`, `FIXED`; `taxMode`: `NONE`, `INCLUDED`,
+  `EXCLUDED`.
+
+`PATCH` принимает те же поля без `number` и применяется только к текущей
+`DRAFT`-редакции; выпущенная, принятая или завершённая редакция не редактируется
+(`409 CONFLICT`). Для защиты от потерянных обновлений PATCH требует обязательный
+`expectedUpdatedAt` — значение `currentRevision.updatedAt`, полученное при
+открытии формы. Сервер сравнивает его с заблокированной редакцией до любых
+записей; если черновик уже изменился другим запросом, возвращается
+`409 CONFLICT` со `stale`-сообщением и ничего не записывается. Ответ — обновлённая
+редакция; её новый `updatedAt` строго больше предыдущего и используется для
+следующего сохранения.
+
+### 5.3. Жизненный цикл
+
+`POST /issue` не принимает тело. Выпустить можно только черновик с хотя бы одной
+позицией; фиксируются `issuedAt` (серверное время), `clientSnapshot` и состав
+позиций. После выпуска `GET` возвращает редакцию с `status=ISSUED`. Статус,
+клиент и позиции проверяются внутри одной транзакции после блокировки
+Proposal → ProposalRevision → Company → Contact (SHARE), поэтому параллельное
+редактирование не может подменить выпускаемую редакцию, а параллельная смена
+компании контакта не создаёт противоречивый снимок клиента.
+
+`POST /revisions` не принимает тело и создаёт следующую `DRAFT`-редакцию копией
+текущей. Запрещено, если уже есть активный черновик или по КП создан заказ
+(`409 CONFLICT`). Проверка заказа и создание редакции выполняются в одной
+транзакции после блокировки Proposal → ProposalRevision, в том же порядке, что и
+конвертация в заказ. Для OPERATOR сообщение о блокировке не раскрывает
+существование заказа.
+
+Оба endpoint (`issue` и `revisions`) не принимают payload: непустое тело или
+`Content-Type`, отличный от `application/json`, возвращают
+`400 VALIDATION_ERROR` до вызова сервиса. Отсутствие `Content-Type` допустимо для
+совместимости с текущим UI.
+
+Заказ создаётся только из принятой редакции через `POST /api/orders` (см. §10);
+после создания заказа новые редакции этого КП запрещены.
+
+`GET /api/proposals` и `GET /api/proposals/:id` возвращают сводку `order` и
+`orders` только ADMIN/MANAGER. Для OPERATOR эти relation-поля не запрашиваются и
+отсутствуют в JSON, поэтому ID, номер, статус, оплата и суммы заказа не
+раскрываются.
+
+`POST /accept`:
+
+```json
+{
+  "revisionId": "uuid",
+  "acceptedAt": "2026-11-24T10:15:00.000Z",
+  "method": "EMAIL",
+  "comment": "Согласовано с директором",
+  "confirmationUrl": "https://example.com/confirmation"
+}
+```
+
+`revisionId` необязателен: по умолчанию принимается текущая редакция. Принять
+можно только `ISSUED`-редакцию, у которой ещё нет `ProposalAcceptance`.
+`acceptedAt` — фактический момент подтверждения; он не может быть в будущем и
+должен попадать в срок действия (включительно по UTC-дате `validUntil`).
+Серверное `createdAt` записи принятия фиксируется отдельно. `method`:
+`IN_PERSON`, `PHONE`, `EMAIL`, `MESSENGER`. `confirmationUrl` допускает
+`http://`/`https://` или произвольные реквизиты без схемы; иные схемы
+отклоняются. Ответ — созданная `ProposalAcceptance` (`201`).
+
+`POST /decline`: `{ "revisionId": "uuid", "reason": "..." }`; `reason`
+обязателен (≤2000). Отклонить можно только выпущенную непринятую редакцию.
+Ответ — редакция со `status=DECLINED`.
+
+`POST /expire`: `{ "revisionId": "uuid" }`; только для выпущенной непринятой
+редакции с `validUntil`, срок которой уже истёк по UTC (начиная с 00:00 UTC
+следующего дня). Иначе `409 CONFLICT`.
+
+Переходы статусов сериализуются блокировкой строк Proposal и ProposalRevision
+в одной транзакции в порядке Proposal → ProposalRevision: редактирование
+черновика, выпуск, accept/decline/expire, новая редакция и конвертация в заказ
+конкурируют за одну редакцию. Конкурирующие accept/decline/expire не могут оба
+изменить одну редакцию. Агрегат `Proposal.status` повторяет статус текущей
+редакции. Принятая редакция неизменяема; дальнейшие изменения — только через
+новую редакцию (если заказ ещё не создан).
+
+## 6. Tasks
 
 | Метод            | Path             | Роли                       |
 | ---------------- | ---------------- | -------------------------- |
@@ -192,7 +386,7 @@ Query: `page`, `limit`, `search`, `status`, `priority`, `assignedToId`,
 При чтении `lead`/`contact`/`assignedTo` возвращаются только из текущего
 Workspace; историческая некорректная связь даёт `null` в relation и scalar ID.
 
-## 6. AI
+## 7. AI
 
 | Метод | Path                            | Роли   | Описание                      |
 | ----- | ------------------------------- | ------ | ----------------------------- |
@@ -202,7 +396,7 @@ Workspace; историческая некорректная связь даёт
 | GET   | `/api/ai/history`               | все    | История попыток               |
 | GET   | `/api/ai/health`                | public | Healthcheck                   |
 
-### 6.1. Analyze
+### 7.1. Analyze
 
 ```json
 { "text": "Текст заявки", "leadId": "uuid" }
@@ -215,7 +409,7 @@ extractedContacts), `provider`, `model`, `tokensInput`, `tokensOutput`,
 nullable), оставшиеся после серверной проверки `filterExtractedContacts` по
 тексту заявки; не упомянутые LLM значения обнуляются. Lead не изменяется.
 
-### 6.2. Apply analysis
+### 7.2. Apply analysis
 
 ```json
 {
@@ -233,7 +427,7 @@ nullable), оставшиеся после серверной проверки `
 события обновляется (summary/category/priority). Уже отправленное событие не
 изменяется.
 
-### 6.3. Generate reply
+### 7.3. Generate reply
 
 ```json
 { "text": "Текст заявки", "leadId": "uuid" }
@@ -242,14 +436,14 @@ nullable), оставшиеся после серверной проверки `
 Возвращает `draftReply` (≤800) и метрики. Сообщение не отправляется и не
 сохраняется.
 
-### 6.4. History
+### 7.4. History
 
 `GET /api/ai/history?leadId=<uuid>&page=1&limit=20`. Workspace scope, сортировка
 `createdAt DESC`. Не возвращает raw prompt/response.
 
-## 7. Automation
+## 8. Automation
 
-### 7.1. `GET /api/automation/events`
+### 8.1. `GET /api/automation/events`
 
 ADMIN/MANAGER. Query: `page`, `limit`, `status`, `sort`.
 
@@ -288,7 +482,7 @@ ADMIN/MANAGER. Query: `page`, `limit`, `status`, `sort`.
 
 `lockToken` не возвращается. Запрос также запускает lazy dispatcher (max 10).
 
-### 7.2. `GET /api/automation/status`
+### 8.2. `GET /api/automation/status`
 
 ADMIN/MANAGER.
 
@@ -339,7 +533,7 @@ ADMIN/MANAGER.
 `staleClaims` — строки `n8n_processed` в `CLAIMED` старше 15 минут. Они требуют
 ручной сверки; автоматическая переотправка отключена.
 
-### 7.3. `POST /api/automation/events/:id/retry`
+### 8.3. `POST /api/automation/events/:id/retry`
 
 ADMIN/MANAGER. Требуется `Origin`. Тело не требуется.
 
@@ -372,9 +566,9 @@ ADMIN/MANAGER. Требуется `Origin`. Тело не требуется.
 Ошибки: `404 NOT_FOUND`, `409 CONFLICT` (не FAILED, истекли 24 часа,
 конкурентное изменение), `403 FORBIDDEN`.
 
-## 8. Webhook n8n
+## 9. Webhook n8n
 
-### 8.1. `POST /api/webhooks/n8n`
+### 9.1. `POST /api/webhooks/n8n`
 
 Аутентификация: HMAC, без cookie. Лимит body 64 KB, rate limit 1000/мин/IP.
 
@@ -451,7 +645,163 @@ Payload:
 
 `POST /api/webhooks/lead-created` не существует.
 
-## 9. Коды ошибок
+## 10. Заказы
+
+Заказы реализованы в рамках Commercial Core Phase 4: список, карточка, создание
+из принятой редакции КП и ограниченное управление статусом/сроком. Платежи,
+возвраты и финансовая аналитика по-прежнему **не реализованы**.
+
+### 10.1. Endpoints
+
+| Метод | Path              | Роли          | Описание                                  |
+| ----- | ----------------- | ------------- | ----------------------------------------- |
+| GET   | `/api/orders`     | ADMIN/MANAGER | Список заказов с фильтрами                |
+| POST  | `/api/orders`     | ADMIN/MANAGER | Создание заказа из принятой редакции КП   |
+| GET   | `/api/orders/:id` | ADMIN/MANAGER | Карточка заказа, позиции, история         |
+| PATCH | `/api/orders/:id` | ADMIN/MANAGER | Только `status` и/или `dueDate`           |
+
+`OPERATOR` не имеет доступа к Order API: `403 FORBIDDEN` возвращается до любого
+запроса к БД, включая список и карточку. UI `/orders` и `/orders/:id` также
+показывает состояние «Недостаточно прав», сервер остаётся источником истины.
+
+### 10.2. Создание из принятого КП
+
+`POST /api/orders` принимает строго два поля; любые другие ключи (позиции, суммы,
+клиент, валюты) отклоняются `400 VALIDATION_ERROR`. Ручное создание заказа
+невозможно.
+
+```json
+{
+  "proposalId": "uuid",
+  "revisionId": "uuid"
+}
+```
+
+`revisionId` необязателен: без него сервер берёт текущую редакцию предложения.
+Правила:
+
+- предложение и редакция должны принадлежать текущему Workspace;
+- целевая редакция обязана иметь `status=ACCEPTED` и `ProposalAcceptance` в том же
+  Workspace;
+- `revisionId` может указывать на любую принятую редакцию этого предложения, а не
+  только на текущую;
+- один accepted revision → максимум один Order: повторный запрос, гонка или
+  нарушение уникального `acceptedRevisionId` возвращают `409 CONFLICT`;
+- `clientSnapshot`, `title`, `description`, `paymentTerms`, `notes`, `currency`,
+  скидки, налоги, итоги и все поля `ProposalItem` копируются в Order/OrderItem без
+  пересчёта и без float;
+- новый заказ получает `status=NEW`, `paymentStatus=UNPAID`, нулевые
+  `paidAmount/refundedAmount/netPaidAmount` и `outstandingAmount=totalAmount`;
+- `dueDate` при создании не задаётся;
+- номер генерируется в формате `ЗК-<год>-NNNN` внутри Workspace; строка Workspace
+  блокируется в транзакции после Proposal/ProposalRevision, поэтому конкурентные
+  создания не получают одинаковый номер;
+- Order, OrderItem и ActivityLog (`order.created_from_proposal`) создаются в одной
+  PostgreSQL-транзакции.
+
+Ответ `201` — безопасная сводка созданного заказа (`id`, `number`, `status`,
+`paymentStatus`, `currency`, `totalAmount`, `outstandingAmount`).
+
+### 10.3. Список и карточка
+
+Query `GET /api/orders`: `page`, `limit`, `search` (номер и название), `status`,
+`paymentStatus`, `companyId`, `contactId`, `sort` (`createdAt`, `updatedAt`,
+`number`, `title`, `status`, `totalAmount`, `dueDate`).
+
+Ответ списка содержит клиента, номер, статус, `currency`, `totalAmount`,
+`paidAmount`, `outstandingAmount` и `dueDate`. Карточка дополнительно возвращает
+позиции, снимок клиента, исходное предложение/редакцию/принятие, финансовую сводку
+и ActivityLog.
+
+Связанные `proposal`, `revision`, `company` и `contact` читаются отдельными
+Workspace-scoped запросами. Если историческая связь указывает в другой Workspace,
+соответствующее поле и `companyId`/`contactId` равны `null`; чужие скалярные ID не
+раскрываются. Идентификаторы внутри `clientSnapshot` в ответ не попадают — снимок
+отдаётся как документ без `id`.
+
+### 10.4. Статус и срок
+
+`PATCH /api/orders/:id` принимает только:
+
+```json
+{
+  "status": "IN_PROGRESS",
+  "dueDate": "2026-12-15"
+}
+```
+
+- переходы только вперёд: `NEW → IN_PROGRESS | CANCELLED`,
+  `IN_PROGRESS → COMPLETED | CANCELLED`; `COMPLETED` и `CANCELLED` терминальны;
+- повтор текущего статуса, переход назад, из терминального статуса или
+  недопустимый переход — `409 CONFLICT`;
+- `COMPLETED` проставляет `completedAt`; `CANCELLED` сохраняет уже заполненный
+  `completedAt` без изменений;
+- `dueDate` — необязательный срок исполнения; `null` очищает срок; изменение срока
+  не требует смены статуса и разрешено в любом статусе;
+- коммерческий снимок, позиции и финансовые поля через PATCH не изменяются;
+- каждое фактическое изменение статуса/срока пишется в ActivityLog
+  (`order.status_changed`, `order.due_date_changed`) в той же транзакции;
+- строка заказа блокируется `FOR UPDATE` перед проверкой перехода.
+
+### 10.5. Платежи, возвраты и финансы
+
+Реализованы `Payment`, `Refund`, `FinancialLedgerEvent` и 6 финансовых роутов.
+Все суммы — точные `Decimal`, в JSON отдаются строками с двумя знаками
+(`"37800.00"`). Принимаемый `amount` — строка в десятичной форме; число в JSON
+тоже допускается и нормализуется через `toMoneyDecimal`, но в сервис всегда
+попадает `Prisma.Decimal`, поэтому float-округлений в реестре нет.
+
+| Метод | Path | Роли | Описание |
+| ----- | ---- | ---- | -------- |
+| GET | `/api/orders/:id/payments` | ADMIN/MANAGER | Реестр платежей заказа (+`refundedAmount`, `refunds`) |
+| POST | `/api/orders/:id/payments` | ADMIN/MANAGER | Запись платежа, `201` |
+| POST | `/api/payments/:id/refunds` | ADMIN/MANAGER | Возврат по платежу, `201` |
+| GET | `/api/orders/:id/finance` | ADMIN/MANAGER | Финансовая сводка заказа: агрегаты, платежи, возвраты, реестр |
+| GET | `/api/finance/summary` | ADMIN/MANAGER | Сводка по Workspace за период |
+
+Тело `POST /api/orders/:id/payments`:
+
+```json
+{
+  "amount": "37800.00",
+  "paidAt": "2026-11-24T09:00:00.000Z",
+  "method": "BANK_TRANSFER",
+  "currency": "RUB",
+  "comment": "Оплата по ЗК-2026-0001",
+  "idempotencyKey": "optional-unique-key"
+}
+```
+
+- `amount` обязателен, строго больше нуля, не более двух знаков после запятой и
+  не больше `99999999999.99`; иначе `400 VALIDATION_ERROR`.
+- `paidAt` обязателен: ISO-строка (принимается и `Date` при повторной валидации
+  внутри сервиса). Будущее время сверх допуска 5 минут — `400 VALIDATION_ERROR`.
+- `method` — `BANK_TRANSFER`, `CARD`, `CASH`, `OTHER`.
+- `currency` необязателен; несовпадение с валютой заказа — `409 CONFLICT`.
+- Неизвестные поля отклоняются (`.strict()`) — `400 VALIDATION_ERROR`.
+- `idempotencyKey` уникален в пределах Workspace: повтор возвращает тот же платёж
+  без двойного начисления.
+
+Тело `POST /api/payments/:id/refunds`: `amount` (те же ограничения), `reason`
+(3–500 символов), `refundedAt` (ISO, не в будущем), необязательные `comment` и
+`idempotencyKey`. Возврат сверх остатка платежа или заказа — `409 CONFLICT`.
+
+Типовые коды: `400 VALIDATION_ERROR` (форма/схема), `403 FORBIDDEN` (OPERATOR и
+любая роль вне ADMIN/MANAGER), `404 NOT_FOUND` (заказ/платёж чужого или
+несуществующего Workspace — без раскрытия существования), `409 CONFLICT`
+(переплата, превышение возврата, несовпадение валюты, повторный переход статуса).
+
+Чтение и запись сериализуются блокировкой строки заказа `FOR UPDATE`, поэтому
+конкурентные платежи не проходят проверку переплаты дважды. Каждое изменение
+пишет `FinancialLedgerEvent` в той же транзакции.
+
+Карточки Company/Contact/Proposal показывают связанные `orders` как read-only
+relation только ADMIN/MANAGER. Для OPERATOR связанные заказы, счётчики и суммы
+не запрашиваются и не возвращаются. Order API и финансовые роуты ограничены
+100 (orders/payments/refunds) и 60 (finance) запросами в минуту на пользователя;
+при превышении — `429 RATE_LIMITED` с заголовком `Retry-After`.
+
+## 11. Коды ошибок
 
 `VALIDATION_ERROR` (400), `UNAUTHORIZED` (401), `FORBIDDEN` (403),
 `NOT_FOUND` (404), `CONFLICT` (409), `ENTITY_IN_USE` (409),
@@ -460,9 +810,9 @@ Payload:
 `AI_INVALID_RESPONSE` (502), `INVALID_SIGNATURE` (401),
 `STALE_TIMESTAMP` (401), `INTERNAL_ERROR` (500/503).
 
-## 10. Примеры
+## 12. Примеры
 
-### 10.1. Создание заявки
+### 12.1. Создание заявки
 
 ```bash
 curl -X POST http://localhost:3000/api/leads \
@@ -477,7 +827,7 @@ curl -X POST http://localhost:3000/api/leads \
   }'
 ```
 
-### 10.2. Ручной callback
+### 12.2. Ручной callback
 
 ```bash
 pnpm test:webhook -- \
@@ -488,7 +838,7 @@ pnpm test:webhook -- \
 Скрипт читает `APP_BASE_URL` и `N8N_CALLBACK_SECRET`, подписывает тело и не
 печатает секрет.
 
-### 10.3. Журнал автоматизации
+### 12.3. Журнал автоматизации
 
 ```bash
 curl "http://localhost:3000/api/automation/events?status=FAILED&page=1&limit=20" \

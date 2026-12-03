@@ -1,19 +1,23 @@
 # Архитектура BizPilot AI
 
-**Версия документа:** 1.2 (этап 5)  
-**Дата:** 2026-11-20  
-**Статус:** этапы 1–5 реализованы и проверены локально; реальный n8n/Telegram runtime и локальный Docker — BLOCKED (нет credentials/Docker)  
+**Версия документа:** 1.5 (Commercial Core завершён: платежи, возвраты, финансовая аналитика)
+
+**Дата:** 2026-12-03
+
+**Статус:** код этапов 1–5 и Commercial Core phases 1–4 реализован. Миграции Commercial Core и PostgreSQL integration tests (guards, race, order conversion) применены и пройдены на изолированной тестовой БД `127.0.0.1:54329/bizpilot_test` и на dev-БД `127.0.0.1:5432/bizpilot` (2026-12-03, 17 файлов / 158 тестов PASS). Реальный n8n/Telegram runtime и локальный Docker — **BLOCKED** (нет credentials/Docker).
+
 **Источник требований:** `BizPilot_AI_OpenCode_TZ_v1.2.md`, включая раздел 24.
 
 ## 1. Назначение и границы MVP
 
-BizPilot AI — single-tenant (фактически) SaaS-приложение для управления заявками, контактами и задачами с реальным AI-анализом и автоматизацией через n8n/Telegram.
+BizPilot AI — single-tenant (фактически) SaaS-приложение для управления заявками, контактами, компаниями, задачами и коммерческими предложениями с реальным AI-анализом и автоматизацией через n8n/Telegram.
 
 В MVP входят:
 
 - авторизация и роли ADMIN / MANAGER / OPERATOR;
 - Dashboard на реальных данных PostgreSQL;
-- CRUD Leads, Contacts, Tasks с поиском, фильтрами, сортировкой и пагинацией;
+- CRUD Leads, Contacts, Tasks, Companies с поиском, фильтрами, сортировкой и пагинацией;
+- коммерческие предложения с редакциями, позициями и фиксацией принятия, заказы из принятой редакции (Commercial Core phases 1–4; PostgreSQL integration — PASS на изолированной test DB 2026-12-03);
 - AI-анализ заявки через OpenAI-compatible provider;
 - подтверждение и применение результата анализа пользователем;
 - история AI-анализов;
@@ -278,8 +282,14 @@ Radix-примитивы shadcn/ui (точные версии):
 | IntegrationType       | `n8n`, `telegram`                                                                       |
 | IntegrationStatus     | `NOT_CONFIGURED`, `ACTIVE`, `ERROR`                                                     |
 | AutomationEventStatus | `PENDING`, `SENT`, `DELIVERED`, `FAILED`, `RETRYING`                                    |
+| Currency              | `RUB`, `USD`, `EUR`                                                                  |
+| CompanyStatus         | `ACTIVE`, `INACTIVE`                                                                  |
+| ProposalStatus        | `DRAFT`, `ISSUED`, `ACCEPTED`, `DECLINED`, `EXPIRED`                                |
+| DiscountType          | `NONE`, `PERCENT`, `FIXED`                                                            |
+| TaxMode               | `NONE`, `INCLUDED`, `EXCLUDED`                                                        |
+| AcceptanceMethod      | `IN_PERSON`, `PHONE`, `EMAIL`, `MESSENGER`                                            |
 
-Правило: enum category/intent/customer_type одинаковы в Prisma, Zod и AI response schema. Произвольные строки запрещены.
+Правило: enum category/intent/customer_type одинаковы в Prisma, Zod и AI response schema. Произвольные строки запрещены. Enum'ы `OrderStatus`, `PaymentStatus`, `PaymentMethod`, `FinancialEventType` используются реализованными API/UI заказов, платежей, возвратов и финансовой аналитики.
 
 ### 7.2. Workspace
 
@@ -478,7 +488,9 @@ CREATE INDEX n8n_processed_status_claimed_at_idx
 | Сущность   | Правило                                                                                                                |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------- |
 | Lead       | `AIAnalysis` cascade delete; `Task.leadId → NULL`; Contact не удаляется; ActivityLog сохраняется с исходным `entityId` |
-| Contact    | Если есть `Lead.contactId` или `Task.contactId` — 409 `ENTITY_IN_USE`; сначала явная отвязка. Cascade запрещён         |
+| Contact    | Если есть Lead/Task/Proposal/Order — 409 `ENTITY_IN_USE`; сначала явная отвязка. Cascade запрещён                     |
+| Company    | Если есть Contact/Proposal/Order — 409 `ENTITY_IN_USE`; удаление только ADMIN/MANAGER                                 |
+| Proposal   | API удаления нет; `ProposalRevision`/items удаляются каскадом только вместе с Proposal; Acceptance/Order — Restrict      |
 | Task       | hard delete; ActivityLog сохраняется                                                                                   |
 | User       | удаление в MVP не реализуется; пользователи создаются seed-ом                                                          |
 | Workspace  | удаление в MVP не реализуется                                                                                          |
@@ -492,6 +504,46 @@ CREATE INDEX n8n_processed_status_claimed_at_idx
 - phone: удалить всё, кроме цифр; если 11 цифр и первая `7` или `8` → `+7` + последние 10 цифр; иначе оставить строку цифр без добавления кода страны; пустое → `null`.
 
 Функции покрываются unit-тестами. Проверка дублей — только внутри текущего Workspace.
+
+### 7.14. Commercial core: Company, Proposal, ProposalRevision, ProposalAcceptance
+
+Реализованы фазы 1–4 на уровне кода и unit-тестов: Company, расширение Contact,
+Proposal с редакциями, позициями и фиксацией принятия, Orders (создание из
+accepted revision, forward-only статусы, `dueDate`, `/orders` UI).
+Payments/Refunds/finance analytics в API/UI отсутствуют, хотя таблицы и enum'ы
+уже добавлены в схему и миграцию. Миграции Commercial Core применены и
+PostgreSQL integration/concurrency-прогон выполнен на изолированной тестовой БД
+`127.0.0.1:54329/bizpilot_test` 2026-12-03 (16 файлов / 148 тестов PASS, включая
+race и workspace guards); на dev-БД (`127.0.0.1:5432/bizpilot`) миграции ещё не
+применены.
+
+| Сущность             | Ключевые поля и правила                                                                                                                                          |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Company              | `workspaceId`, `name` (обязательно), `legalName`, `inn`/`kpp`/`ogrn`, `email`/`phone` + normalized, `website`, адреса, банковские реквизиты, `notes`, `status` ACTIVE/INACTIVE, createdBy/updatedBy. Индексы по `(workspaceId, name)`, `(workspaceId, inn)`, `(workspaceId, status)`. |
+| Contact (расширение) | `companyId?` (FK Company, Restrict), `position?`, `inn?`, `address?`. Legacy `company String?` сохраняется для отображения/поиска и синхронизируется при смене имени Company, но источником связи не является. |
+| Proposal             | `workspaceId`, `number` (уникален в Workspace), `title`, `status`, `currency`, `companyId?`/`contactId?`, `currentRevisionId?`, `declineReason?`, createdBy/updatedBy, timestamps. |
+| ProposalRevision     | `proposalId`, `revisionNumber` (уникален внутри Proposal), `status`, `issueDate`, `validUntil?`, `issuedAt?`, immutable `clientSnapshot` JSON, `currency`, скидка/налог и итоги в Decimal, позиции. |
+| ProposalItem         | `position`, `name`, `unit`, `quantity` Decimal(14,3), `unitPrice`/скидки/итоги Decimal(14,2). |
+| ProposalAcceptance   | `revisionId` (уникален), `acceptedAt`, `method`, `comment?`, `confirmationUrl?`, `acceptedById`, серверный `createdAt`. |
+
+Инварианты:
+
+- **Точные деньги.** Все суммы — Prisma `Decimal` (деньги 14,2; количество 14,3), округление HALF_UP; `Float` не используется. Серверный расчёт в `lib/utils/money.ts` авторитетен; клиентский preview в `lib/utils/money-client.ts` повторяет правила, но не сохраняет суммы.
+- **Workspace isolation.** `workspaceId` есть у Company, Contact, Proposal, ProposalRevision, ProposalAcceptance, Order, OrderItem, Payment, Refund и FinancialLedgerEvent; ProposalItem изолируется через Revision → Proposal. Чтение и запись ограничены текущим Workspace, чужой/несуществующий ID → 404. To-one связи (Company, Contact, Acceptance, Order, actors) подгружаются отдельными scoped-запросами и отдаются только при совпадении Workspace и родителя; иначе `null`.
+- **Связи и cross-parent проверки.** `Contact.companyId`, `Proposal.companyId/contactId`, `ProposalRevision.proposalId`, `ProposalAcceptance.revisionId` проверяются до записи. Если указаны и компания, и контакт, контакт обязан принадлежать этой компании; иначе 400/404 без частичной записи.
+- **DB-level workspace guards.** Миграция `20261124000100_commercial_core_workspace_guards` добавляет `BEFORE INSERT OR UPDATE` триггеры для Contact, Company, Proposal, ProposalRevision, ProposalAcceptance, Order, OrderItem, Payment, Refund и FinancialLedgerEvent. Триггеры проверяют, что Company/Contact/Proposal/Revision/Order/Payment/Refund/User принадлежат тому же Workspace (а current/accepted revision — тому же Proposal), и падают с SQLSTATE `23503`. Дополнительно те же триггеры запрещают менять `workspaceId` у всех перечисленных сущностей и `User`, а отдельный trigger запрещает менять `Workspace.id`: иначе `ON UPDATE CASCADE` переписал бы tenant-ключи и обошёл проверку. `ProposalItem` — единственная дочерняя таблица без собственного `workspaceId`: её tenant выводится через `ProposalRevision`, поэтому для неё нет preflight-правила (в покое нет второй tenant-колонки для сравнения). Вместо этого `BEFORE UPDATE OF "revisionId"` запрещает переносить существующую позицию в другую редакцию (SQLSTATE `23503`); INSERT остаётся разрешён, потому что позиция принадлежит той редакции, куда её вставили, а сервис заменяет позиции (`deleteMany` + `createMany`), а не перемещает их. Межworkspace transfer продуктом не поддерживается. Preflight ничего не удаляет и не переписывает: при уже существующих нарушениях миграция останавливается со списком правил.
+- **Неизменяемая выпущенная редакция.** Редактируется только текущая `DRAFT`-редакция. Выпуск фиксирует `issuedAt` (серверное время), `clientSnapshot`, состав позиций и итоги. Новая редакция создаётся копированием; принятая/отклонённая/истёкшая редакция не изменяется. Новая редакция запрещена, если по КП уже создан заказ.
+- **Сериализованные переходы.** Редактирование черновика, выпуск, создание новой редакции, accept/decline/expire и конвертация в заказ выполняются в одной транзакции с `SELECT ... FOR UPDATE` в порядке Proposal → ProposalRevision. Фиксация клиента дополнительно берёт `FOR SHARE` на Company/Contact в фиксированном порядке Company → Contact (и для create/edit/issue/new revision), поэтому снимок не смешивает компанию и контакт, перемещённый параллельной правкой; исторический `clientSnapshot` после выпуска не меняется. Переход допустим только из ожидаемого статуса (edit/issue — `DRAFT`, accept/decline/expire — `ISSUED` без Acceptance); конкурирующие действия не могут оба победить и не могут вернуть выпущенную редакцию в `DRAFT`. Поверх row-lock редактирование черновика использует optimistic concurrency control: обязательный `expectedUpdatedAt` сравнивается с `updatedAt` заблокированной редакции до любых записей, несовпадение → `409 CONFLICT` без изменения данных. Успешная правка записывает `updatedAt = max(now, previous + 1 ms)`, поэтому маркер монотонно растёт и две последовательные правки не могут получить одинаковую версию даже в одну миллисекунду. `Proposal.status` повторяет статус текущей редакции; каждый переход пишет `ActivityLog`.
+- **acceptedAt и createdAt.** `acceptedAt` — фактический момент подтверждения, который указывает ADMIN/MANAGER; он не может быть в будущем. Серверный `ProposalAcceptance.createdAt` фиксируется отдельно и не подменяется `acceptedAt`. Принятие допускается только в пределах `validUntil`.
+- **validUntil по UTC.** `validUntil` — date-only и включает весь указанный UTC-день (до 23:59:59.999Z). Истечение начинается в 00:00 UTC следующего дня; `expire` доступен только после этого момента и только при наличии `validUntil`.
+- **Нумерация и аудит.** Номер `КП-<год>-NNNN` генерируется в Workspace, финальная защита — unique `(workspaceId, number)`. ActivityLog использует `entityType` `company`/`proposal`, actor берётся из сессии.
+
+Ограничения:
+
+- миграция Commercial Core (включая workspace guards и запрет смены `ProposalItem.revisionId`) применена и PostgreSQL integration-тесты (acceptance race, edit/issue race, client fixation race, workspace guards, order conversion) выполнены на изолированной тестовой БД `127.0.0.1:54329/bizpilot_test` 2026-12-03 (16 файлов / 148 тестов PASS); SQLSTATE `23503` подтверждён на live PostgreSQL. Миграции применены и на dev-БД (`127.0.0.1:5432/bizpilot`), защита активна на обеих БД;
+- нет customer portal, e-signature, PSP и multi-currency FX (платежи, возвраты и финансовая аналитика реализованы);
+- API удаления Proposal нет; удаление Company/Contact блокируется связанными документами;
+- фактическая single-tenant модель и полная Workspace isolation не заявляются до аудита целевой БД.
 
 ## 8. Авторизация и роли
 
@@ -524,15 +576,21 @@ JWT содержит `sub`, `role`, `workspaceId` для UI/middleware. Серв
 См. `AGENTS.md`, раздел 8. Проверка выполняется в сервисах:
 
 - `requireRole(user, ['ADMIN','MANAGER'])` для delete/automation retry;
-- чтение/создание/редактирование Leads/Contacts/Tasks — все роли;
-- удаление — ADMIN/MANAGER;
-- журнал automation и retry — ADMIN/MANAGER;
-- настройки интеграций — ADMIN (в MVP только read-only).
+- чтение/создание/редактирование Leads/Contacts/Tasks/Companies — все роли;
+- создание, изменение черновика, выпуск и новая редакция Proposal — все роли;
+- принятие, отклонение и истечение Proposal — ADMIN/MANAGER;
+- удаление Lead/Contact/Company/Task — ADMIN/MANAGER;
+- журнал automation и retry — ADMIN/MANAGER (гейт `requireAutomationRole` в сервисе; OPERATOR → 403);
+- CRUD Orders, платежи, возвраты и финансовая аналитика — ADMIN/MANAGER;
+- настройки интеграций — ADMIN. Отдельного HTTP-роута настроек интеграций нет:
+  `INTEGRATION_ADMIN_ROLES` / `WORKSPACE_SETTINGS_ROLES` определены в `lib/auth/roles.ts`,
+  но ни один `app/api` роут их пока не использует; раздел `/settings` скрыт для OPERATOR в UI.
 
 ### 8.5. Workspace scope и IDOR
 
 - Любая выборка: `where: { id, workspaceId }`; чужая запись → 404, не 403 (не раскрывать существование).
-- Запись связей: `Lead.contactId`, `Lead.assignedToId`, `Task.leadId`, `Task.contactId`, `Task.assignedToId` проверяются на тот же Workspace. Несуществующий и чужой ID дают одинаковый 404.
+- Запись связей: `Lead.contactId`, `Lead.assignedToId`, `Task.leadId`, `Task.contactId`, `Task.assignedToId`, `Contact.companyId`, `Proposal.companyId/contactId`, `ProposalRevision.proposalId`, `ProposalAcceptance.revisionId` проверяются на тот же Workspace. Несуществующий и чужой ID дают одинаковый 404.
+- Коммерческие cross-parent правила: контакт в Proposal должен принадлежать выбранной Company; Acceptance и Order должны ссылаться на редакцию того же Proposal и Workspace.
 - Чтение связей: `contact`, `assignedTo`, `lead` загружаются с `where: { workspaceId: user.workspaceId }`. Для to-one чужая/битая связь возвращается как `null`, для to-many (`Lead.tasks`, `Contact.leads`, `Contact.tasks`, вложенный `Task.assignedTo`) — как отфильтрованный массив. Родительская запись своего Workspace остаётся доступной.
 - `assignedToId` должен быть пользователем того же Workspace.
 - Дубли контактов — только внутри Workspace.
@@ -570,8 +628,24 @@ JWT содержит `sub`, `role`, `workspaceId` для UI/middleware. Серв
 | GET              | `/api/automation/events`           | ADMIN/MANAGER              | журнал + lazy dispatch                |
 | POST             | `/api/automation/events/:id/retry` | ADMIN/MANAGER              | ручной retry                          |
 | GET              | `/api/automation/status`           | ADMIN/MANAGER              | counts + integrations + lazy dispatch |
+| GET/POST         | `/api/companies`                   | все                        | список/создание                       |
+| GET/PATCH/DELETE | `/api/companies/:id`               | все / delete ADMIN+MANAGER |                                       |
+| GET/POST         | `/api/proposals`                   | все                        | список/создание черновика             |
+| GET/PATCH        | `/api/proposals/:id`               | все                        | PATCH только для текущего DRAFT       |
+| POST             | `/api/proposals/:id/issue`         | все                        | выпуск редакции                       |
+| POST             | `/api/proposals/:id/revisions`      | все                        | новая редакция                        |
+| POST             | `/api/proposals/:id/accept`        | ADMIN/MANAGER              | фиксация принятия                     |
+| POST             | `/api/proposals/:id/decline`       | ADMIN/MANAGER              | отклонение                            |
+| POST             | `/api/proposals/:id/expire`        | ADMIN/MANAGER              | истечение срока                       |
 | POST             | `/api/webhooks/n8n`                | HMAC                       | callback n8n                          |
 | —                | `/api/webhooks/lead-created`       | —                          | отсутствует                           |
+| GET/POST         | `/api/orders`                      | ADMIN/MANAGER              | список/создание из accepted revision  |
+| GET/PATCH        | `/api/orders/:id`                  | ADMIN/MANAGER              | детали, статус, `dueDate`             |
+| GET              | `/api/orders/:id/payments`         | ADMIN/MANAGER              | реестр платежей заказа                |
+| POST             | `/api/orders/:id/payments`         | ADMIN/MANAGER              | запись платежа                        |
+| POST             | `/api/payments/:id/refunds`        | ADMIN/MANAGER              | возврат по платежу                    |
+| GET              | `/api/orders/:id/finance`          | ADMIN/MANAGER              | финансовая сводка заказа              |
+| GET              | `/api/finance/summary`             | ADMIN/MANAGER              | сводка по Workspace за период         |
 
 ### 9.3. Списки
 
@@ -581,6 +655,8 @@ Allow-list сортировки:
 
 - Leads: `createdAt`, `updatedAt`, `title`, `status`, `priority`, `leadScore`.
 - Contacts: `createdAt`, `updatedAt`, `name`, `company`, `status`.
+- Companies: `createdAt`, `updatedAt`, `name`, `status`.
+- Proposals: `createdAt`, `updatedAt`, `number`, `title`, `status`.
 - Tasks: `createdAt`, `updatedAt`, `title`, `status`, `priority`, `dueDate`.
 
 Ответ: `items` + `pagination: { page, limit, total, totalPages }`. `totalPages = ceil(total/limit)` (0 при total=0). Пользовательская строка сортировки не попадает в Prisma `orderBy`.
@@ -588,6 +664,7 @@ Allow-list сортировки:
 ### 9.4. Лимиты body
 
 - `/api/leads` и `/api/ai/*` — 256 KB.
+- `POST/PATCH /api/proposals` — 1 MB; lifecycle endpoints Proposal — 16 KB.
 - Остальные бизнес-endpoints и webhook — 64 KB.
 - Сначала `Content-Length`, затем чтение потока с фактическим подсчётом байт; превышение → 413.
 - JSON endpoints требуют `application/json`; иначе 415.
@@ -616,6 +693,8 @@ In-memory Map + TTL, 429 + `Retry-After`. Ограничение одного п
 
 - Lead + AutomationEvent — одна транзакция.
 - Apply AI + ActivityLog — одна транзакция.
+- Company/Contact + ActivityLog и Proposal/Revision/Items — транзакции.
+- Update draft/issue/accept/decline/expire Proposal и создание новой редакции: row locks Proposal → ProposalRevision, проверка статусов и запись — одна транзакция.
 - Create/update/delete + ActivityLog — транзакция, где применимо.
 - Callback идемпотентен по `idempotencyKey`; повторный DELIVERED не меняет состояние.
 - Outbox claim — атомарный SQL с lease; без in-memory lock.
@@ -795,6 +874,9 @@ Settings: read-only profile, automation status, integrations status, журна�
 - `/leads`, `/leads/[id]`
 - `/crm`, `/crm/[id]`
 - `/tasks`, `/tasks/[id]`
+- `/companies`, `/companies/new`, `/companies/[id]`, `/companies/[id]/edit`
+- `/proposals`, `/proposals/new`, `/proposals/[id]`, `/proposals/[id]/edit`
+- `/proposals/[id]/print`
 - `/ai-assistant`
 - `/settings`
 
@@ -1070,6 +1152,10 @@ CI не вызывает реальный LLM. Docker job использует �
 11. Строгий граф переходов Lead/Task status не задан. MVP валидирует enum и не позволяет AI менять `status`; если нужен строгий граф — требуется согласование.
 12. **n8n_processed FAILED vs manual retry — решено на этапе 4.** Основной механизм остаётся `INSERT ... ON CONFLICT DO NOTHING RETURNING` (ТЗ 24.12). После конфликта workflow читает статус и только для `FAILED` выполняет атомарный `UPDATE ... WHERE status='FAILED'` (reclaim) перед повторной отправкой. `SENT` и `CLAIMED` не переотправляются автоматически; `CLAIMED` старше 15 минут требует ручной сверки. Это сохраняет требование 24.12 и делает ручной retry (24.13) рабочим. Проверено unit/integration-тестами и SQL-тестами на реальном PostgreSQL; runtime n8n — BLOCKED.
 13. **Время последней попытки в UI.** Отдельное поле `lastAttemptAt` не добавлялось: `AutomationEvent.updatedAt` обновляется при claim/retry/смене статуса и отображается как «время последней попытки». Это не меняет схему ТЗ.
+14. **Commercial Core: acceptedAt.** Хранится фактический момент подтверждения, указанный ADMIN/MANAGER; он не может быть в будущем. Серверный `createdAt` записи Acceptance фиксируется отдельно.
+15. **Commercial Core: validUntil.** Date-only значение включает весь указанный UTC-день; истечение начинается в 00:00 UTC следующего дня.
+16. **Commercial Core: Company и Contact.** Company опционален для B2C; клиентом документа может быть только Contact. Если указаны оба, Contact обязан принадлежать Company.
+17. **Orders/Payments/Refunds/finance analytics.** Orders реализованы в коде и unit-тестах (создание из accepted revision, forward-only статусы, `dueDate`, `/orders` UI); миграции Commercial Core и PostgreSQL concurrency-тесты (acceptance race, edit/issue race, order conversion, payment/refund concurrency) — **PASS** на изолированной test DB и на dev-БД 2026-12-03 (17 файлов / 158 тестов); commercial E2E (`commercial-core.spec.ts`) — PASS. Payments/Refunds/finance analytics реализованы: сервис, 6 роутов и UI финансового блока заказа.
 
 ### 17.4. Что потребуется от пользователя позже
 
@@ -1099,6 +1185,7 @@ CI не вызывает реальный LLM. Docker job использует �
 | 2026-11-19 | n8n workflow помечен DRAFT                                         | Нет runtime n8n/Telegram; запрещено выдавать за проверенный экспорт      |
 | 2026-11-19 | shadcn/ui вендорится под Tailwind 3                                | Baseline Tailwind 3; CLI 4.x может тянуть Tailwind 4                     |
 | 2026-11-22 | AI config: единая trim-валидация в runtime и health                | Health не подтверждает нерабочую конфигурацию; UI блокирует действия     |
+| 2026-11-24 | Commercial Core phases 1–3: Company, Proposal/Revision/Acceptance, Decimal money | Точные деньги, immutable issued revisions, сериализованные переходы, UTC-политика validUntil |
 
 ## 19. Источники проверки версий
 

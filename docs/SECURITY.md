@@ -34,11 +34,33 @@ unit, integration, E2E, build, реальный AI smoke, secret scan). Runtime-
 - Сессия в httpOnly cookie; `secure` в production; `sameSite=lax`.
 - `middleware.ts` — первый барьер; Route Handlers и сервисы повторно проверяют
   пользователя, роль и Workspace.
-- Матрица: удаление Lead/Contact/Task — ADMIN/MANAGER; automation events/status/
-  retry — ADMIN/MANAGER; OPERATOR получает `403 FORBIDDEN` при прямом запросе.
+- Матрица: удаление Lead/Contact/Company/Task — ADMIN/MANAGER; проверка
+  выполняется и в Route Handler, и в сервисе (`DELETE_ROLES` / `requireRole`),
+  поэтому OPERATOR получает `403 FORBIDDEN` и при прямом вызове сервиса;
+  automation events/status/retry — ADMIN/MANAGER.
 - IDOR: объекты ищутся по `id + workspaceId`; чужая запись → `404`.
+- Tenant ownership неизменяем на уровне БД: `BEFORE UPDATE` triggers отклоняют
+  смену `workspaceId` у коммерческих сущностей и `User`, а `Workspace.id`
+  защищён отдельно, чтобы `ON UPDATE CASCADE` не переписал tenant-ключи
+  (SQLSTATE `23503`). `ProposalItem` не имеет собственного `workspaceId`, поэтому
+  его tenant выводится через `ProposalRevision`; отдельный trigger запрещает
+  менять `revisionId` (перенос позиции в другую редакцию, включая чужой
+  Workspace). INSERT в любую редакцию разрешён — позиция принадлежит именно ей.
 - OPERATOR не видит раздел автоматизации в `/settings`; серверный API всё равно
   возвращает 403.
+
+> **Статус PostgreSQL runtime: PASS на изолированной тестовой БД.** Триггеры из
+> миграции `20261124000100_commercial_core_workspace_guards` (включая запрет
+> смены `ProposalItem.revisionId`) применены на изолированной тестовой БД
+> `127.0.0.1:54329/bizpilot_test` (5 миграций, `Database schema is up to date!`),
+> integration-тесты guards и коммерческого ядра прошли: 16 файлов / 148 тестов
+> PASS (2026-12-03). SQLSTATE `23503` и поведение триггеров подтверждены на
+> реальном PostgreSQL. К seed/production тесты не направлялись.
+>
+> **dev-БД:** миграции Commercial Core применены и на `127.0.0.1:5432/bizpilot`
+> (`pnpm prisma migrate status` — `Database schema is up to date!`, 5 миграций,
+> включая `20261124000000_commercial_core` и
+> `20261124000100_commercial_core_workspace_guards`). Защита активна на обеих БД.
 
 ## 3. HMAC и защита webhook
 

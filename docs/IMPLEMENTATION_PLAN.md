@@ -1,9 +1,10 @@
 # План реализации BizPilot AI
 
-**Версия:** 1.7 (2026-11-23: Phase 1 acceptance фактически выполнена на изолированном кластере PostgreSQL 16)
-**Дата:** 2026-11-23
-**Источник:** `BizPilot_AI_OpenCode_TZ_v1.2.md`, включая раздел 24  
-**Текущий этап:** исторические этапы 1–5 (нумерация этого плана) реализованы. 2026-11-23 на физически отдельном временном кластере PostgreSQL 16 (`127.0.0.1:55432`, БД `bizpilot_phase1_test`) фактически выполнены миграции, seed, все integration- и E2E-тесты, аудит связей, production build и автоматический visual-прогон: typecheck/lint/unit 271/integration 49/E2E 12/build PASS, 0 cross-workspace нарушений, 40 screenshots без overflow и console errors. Реальный AI-провайдер проверен 2026-11-20; в прогоне 2026-11-23 использовался mock AI. Реальный n8n + Telegram runtime — **BLOCKED** (нет credentials), локальный Docker Compose — **BLOCKED** (Docker не установлен; проверка в CI job `docker`). MANAGER allow/deny и подпись visual checklist — открыты.
+**Версия:** 1.11 (2026-12-03: Commercial Core завершён — платежи, возвраты, финансовая аналитика, commercial E2E)
+**Дата:** 2026-12-03
+**Источник:** `BizPilot_AI_OpenCode_TZ_v1.2.md` (раздел 24), `PROJECT_PLAYBOOK.md`, `docs/COMMERCIAL_CORE_ARCHITECTURE_PROPOSAL.md`
+
+**Текущий этап:** исторические этапы 1–5 (нумерация этого плана) реализованы. 2026-11-23 на отдельном временном кластере PostgreSQL 16 (`127.0.0.1:55432`, БД `bizpilot_phase1_test`) выполнены миграции, seed, integration/E2E, аудит связей, build и visual-прогон: typecheck/lint/unit 271/integration 49/E2E 12/build PASS, 0 cross-workspace нарушений, 40 screenshots без overflow и console errors. 2026-11-24 Commercial Core phases 1–4 (Company/Contact, Proposal/Revision, Acceptance/lifecycle, Orders) реализованы в коде; редактирование черновика защищено OCC (`expectedUpdatedAt` + монотонный `updatedAt`) поверх row-lock; добавлены DB workspace guards, client-fixation lock, rate limits для Company/Proposal create/update и body/Content-Type guards для issue/revisions: `pnpm typecheck`, `pnpm lint`, `pnpm test:unit` (515/515, 36 файлов) и `pnpm build` — PASS. 2026-12-03 миграции Commercial Core и PostgreSQL integration-тесты (proposal acceptance race, deterministic edit/issue race, client fixation race, DB workspace guards, order conversion concurrency) применены и пройдены на изолированной тестовой БД (`127.0.0.1:54329/bizpilot_test`, 5 миграций): 16 файлов / 148 тестов PASS. На dev-БД (`127.0.0.1:5432/bizpilot`) миграции Commercial Core **применены** 2026-12-03 (`pnpm prisma migrate status` — `Database schema is up to date!`, 5 миграций). 2026-12-03 выполнена стабилизация тестовой инфраструктуры (коммит `7679bd5`): rate-limit store перенесён на `globalThis`, `checkRateLimit` заменён на `enforceRateLimit` (429 + `Retry-After` + конверт `RATE_LIMITED`), добавлен test-only reset hook под `TEST_ONLY_HOOK_TOKEN`, integration-конфиг переведён на пул `threads`, добавлены скрипты guard/start/stop для тестовой БД и runner тестового окружения; `pnpm test:unit` — 45 файлов / 659 тестов PASS, `pnpm test:integration:test` — 16 файлов / 148 тестов PASS, `pnpm lint` — 0 warnings. Payments/Refunds/finance analytics и полный commercial E2E реализованы и проверены 2026-12-03 (unit 47 файлов / 721 тест, integration 17 файлов / 158 тестов, E2E 22/22, build PASS); миграции применены и на dev-БД `127.0.0.1:5432/bizpilot`. Commercial Core **завершён**. Реальный n8n + Telegram runtime — **BLOCKED** (нет credentials), локальный Docker Compose — **BLOCKED** (Docker не установлен; проверка в CI job `docker`). MANAGER allow/deny покрыт E2E (`tests/e2e/roles-manager.spec.ts`, 7 тестов); подпись visual checklist — открыта.
 
 ## Легенда статусов
 
@@ -26,6 +27,20 @@
 | 0.2 Workspace Read Isolation | DONE (локальные проверки) | Read includes фильтруются по Workspace; `deleteLead` отклоняет legacy чужой Task с 409; read-only audit script. 2026-11-23: `workspace-read-isolation` и `workspace-isolation` PASS на изолированной БД, аудит 0 cross-workspace. Аудит реальной целевой БД не запускался. |
 | B1 Dashboard Workspace Isolation | DONE (локальные проверки) | KPI, воронка, 14-дневная динамика и preview-запросы (`priorityLeads`, `attentionTasks`) ограничены Workspace; relation-includes в preview фильтруются по Workspace. 2026-11-23: `dashboard-workspace-isolation` (8) и `dashboard-priority-tasks` (5) PASS на изолированной БД. |
 | Phase 1 Acceptance (2026-11-23) | DONE (automated) / открыты MANAGER и visual sign-off | `docs/PHASE_1_ACCEPTANCE_PLAN.md` фактически выполнен: миграции 3/3, seed идемпотентен 1/3/10/20/15/2, integration 49/49, E2E 12/12, build 34 app routes + middleware, 40 screenshots (1440/1280/768/375) с 0 overflow и 0 console errors. Первый integration-прогон дал транзиентный сбой, далее два прогона подряд 49/49. MANAGER allow/deny не проверялся; визуальный checklist не подписан. |
+
+### Commercial Core phases 1–4 (2026-11-24, отдельная нумерация)
+
+Это статус коммерческого ядра, а не переименование исторических этапов 1–5.
+
+| Этап | Статус | Комментарий |
+| --- | --- | --- |
+| CC 1. Company и расширение Contact | IMPLEMENTED (код + unit) / DB PASS (test DB) | Компании с реквизитами, `Contact.companyId/position/inn/address`, нормализация email/phone, `ENTITY_IN_USE`, Workspace-scoped связи и счётчики. DB-проверка на изолированной test DB 2026-12-03. |
+| CC 2. Proposal, Revision, Issue | IMPLEMENTED (код + unit) / DB PASS (test DB) | Черновик, позиции, Decimal-итоги, выпуск с immutable `clientSnapshot`/`issuedAt`, новая редакция, защита от редактирования выпущенной редакции, OCC-маркер `expectedUpdatedAt` поверх row-lock. DB-проверка на изолированной test DB 2026-12-03. |
+| CC 3. Acceptance и lifecycle | IMPLEMENTED (код + unit) / DB PASS (test DB) | Accept/decline/expire, row-lock сериализация, `acceptedAt`/server `createdAt`, UTC-политика `validUntil`, ActivityLog. PostgreSQL concurrency test PASS на изолированной test DB 2026-12-03. |
+| CC 4. Orders | IMPLEMENTED (код + unit) / DB PASS (test DB) | `/api/orders` list/detail, создание только из accepted revision, row-lock + unique `acceptedRevisionId`, `ЗК-<год>-NNNN`, immutable snapshot, forward-only статусы, `dueDate`, ActivityLog, `/orders` UI. OPERATOR denied. PostgreSQL conversion concurrency test PASS на изолированной test DB 2026-12-03. |
+| CC 4b. Payments/Refunds/finance analytics | DONE | Сервис, 6 роутов, unit + integration concurrency + UI финансового блока заказа; 2026-12-03. |
+| CC 5. Полный commercial E2E | DONE | `tests/e2e/commercial-core.spec.ts`: клиент → КП → принятие → заказ → оплата → возврат → финансы, 2026-12-03 PASS. |
+| CC DB validation | DONE (test DB и dev-БД) | Миграции Commercial Core применены на `127.0.0.1:54329/bizpilot_test` (5 миграций); integration 17 файлов / 158 тестов PASS 2026-12-03. Миграции применены и на dev-БД (`127.0.0.1:5432/bizpilot`); к seed/production не направлялись. |
 
 ### Согласованные этапы 4–8 (2026-11-22, отдельная нумерация)
 
@@ -493,6 +508,13 @@ PASS.
 
 | Дата       | Этап | Проверка             | Команда/метод                    | Результат                                  |
 | ---------- | ---- | -------------------- | -------------------------------- | ------------------------------------------ |
+| 2026-12-03 | CC 4b/5 | Typecheck           | `npx tsc --noEmit`               | PASS, 0 ошибок                             |
+| 2026-12-03 | CC 4b/5 | Lint                | `npx eslint .`                   | PASS, 0 errors / 0 warnings                |
+| 2026-12-03 | CC 4b/5 | Unit                | `npx vitest run tests/unit`      | PASS, 47 файлов / 721 тест                 |
+| 2026-12-03 | CC 4b/5 | Integration         | `vitest run --config=vitest.integration.config.ts` | PASS, 17 файлов / 158 тестов |
+| 2026-12-03 | CC 4b/5 | E2E (все спеки)     | `npx playwright test`            | PASS, 22/22, 5.9 мин                       |
+| 2026-12-03 | CC 4b/5 | Build               | `npx next build`                 | PASS, compiled 7.2s, 25 страниц, middleware 87.1 kB |
+| 2026-12-03 | CC      | Миграции dev-БД     | `npx prisma migrate status`      | 5 миграций, `Database schema is up to date!` |
 | 2026-11-19 | 0    | Аудит директории     | `Get-ChildItem -Force`           | пусто, 0 элементов                         |
 | 2026-11-19 | 0    | Git                  | `git status`                     | не репозиторий                             |
 | 2026-11-19 | 0    | Node/pnpm/npm/Git    | version commands                 | 24.20.0 / 12.16.1 / 11.19.0 / 2.56.0       |
@@ -557,6 +579,19 @@ PASS.
 | 2026-11-23 | 1-7   | Build                | `pnpm build`                     | PASS, 34 app routes + middleware |
 | 2026-11-23 | 4     | Visual run           | Playwright, 1440/1280/768/375    | PASS: 40 screenshots, 0 overflow, 0 console errors (checklist не подписан) |
 | 2026-11-23 | —     | Cluster cleanup      | `pg_ctl stop -m fast` + remove   | PASS; порт 55432 свободен, каталог удалён |
+| 2026-11-24 | CC 1–3 | Typecheck           | `pnpm typecheck`                 | PASS, 0 ошибок |
+| 2026-11-24 | CC 1–3 | Lint                | `pnpm lint`                      | PASS, 0 ошибок |
+| 2026-11-24 | CC 1–3 | Unit                | `pnpm test:unit`                 | PASS, 417/417, 30 файлов |
+| 2026-11-24 | CC 1–3 | Unit targeted       | Company/Proposal/money suites     | PASS, 130/130 |
+| 2026-11-24 | CC 1–3 | Migrations          | `pnpm prisma migrate deploy`     | NOT RUN: нет изолированной БД |
+| 2026-11-24 | CC 3   | PostgreSQL race     | `proposal-acceptance-race`       | NOT RUN/BLOCKED: нет изолированной БД |
+| 2026-11-24 | CC 4   | Orders              | endpoints/services/UI             | IMPLEMENTED (код): list/detail, conversion, статусы, dueDate |
+| 2026-11-24 | CC 4   | Typecheck / Lint / Build | `pnpm typecheck` / `lint` / `build` | PASS |
+| 2026-11-24 | CC 4   | Unit                | `pnpm test:unit`                 | PASS, 448/448, 31 файл |
+| 2026-11-24 | CC 4   | PostgreSQL conversion | `order-conversion.integration.test.ts` | NOT RUN/BLOCKED: нет изолированной БД |
+| 2026-12-03 | CC 4b  | Payments/Finance    | endpoints/UI                       | DONE: 2026-12-03, unit + integration + UI |
+| 2026-11-24 | CC 5   | Commercial E2E      | сквозной сценарий                  | NOT RUN: нет изолированной seeded БД |
+| 2026-12-03 | CC 1–4 | Migrations / Integration | `pnpm prisma:status:test`, `pnpm test:integration:test`, `pnpm test:unit`, `pnpm lint` | PASS на изолированной test DB (`127.0.0.1:54329/bizpilot_test`): 5 миграций `up to date`; integration 16 файлов / 148 тестов (race, guards, order conversion); unit 45 файлов / 659 тестов; lint 0 warnings; drift — только `n8n_processed` (raw SQL). Миграции применены и на dev-БД |
 
 ## 10. Открытые вопросы
 
@@ -606,9 +641,17 @@ PASS.
 24. Визуальная приёмка: 2026-11-23 автоматически сняты 40 screenshots (1440/1280/768/375) без overflow и console errors; **подпись визуального checklist пользователем/Architect отсутствует**, визуальный PASS не заявляется.
 25. Первый integration-прогон 2026-11-23 дал транзиентный сбой (FK-ошибки при параллельных insert и одна ошибка соединения); два следующих прогона — 49/49. Возможный flaky-риск под наблюдением в CI.
 26. MANAGER allow/deny не покрыт E2E (только ADMIN/OPERATOR); полный приёмочный PASS требует отдельного test/manual evidence.
+27. Commercial Core phases 1–4: миграции применены и PostgreSQL integration-тесты (acceptance race, edit/issue race, client fixation race, workspace guards, order conversion) пройдены на изолированной тестовой БД `127.0.0.1:54329/bizpilot_test` 2026-12-03 (17 файлов / 158 тестов PASS). На dev-БД (`127.0.0.1:5432/bizpilot`) миграции Commercial Core **применены** 2026-12-03.
+28. Orders (Phase 4) реализованы в коде и unit-тестах: создание только из accepted revision, уникальность `acceptedRevisionId`, целостность snapshot, forward-only переходы статуса и `dueDate`. Payments/Refunds/finance analytics и полный commercial E2E — **DONE** (2026-12-03); order conversion concurrency подтверждён integration-тестом на изолированной test DB 2026-12-03.
 
 ## 12. Следующий конкретный шаг
 
+> **Актуализация 2026-12-03.** Commercial Core завершён и проверен полностью:
+> unit 47 файлов / 721 тест, integration 17 файлов / 158 тестов, E2E 22/22,
+> build PASS, миграции применены и на dev-БД. Следующий шаг — только внешние
+> блокеры из списка ниже (Docker, n8n/Telegram, GitHub Actions) и подпись
+> visual checklist.
+>
 > **Актуализация 2026-11-23.** Пункты 1–3 подраздела 2026-11-22 (integration/E2E
 > на изолированной БД и визуальная приёмка) фактически выполнены в прогоне
 > 2026-11-23 (см. §7.5). Оставшиеся внешние блокеры (Docker, n8n/Telegram,
@@ -654,6 +697,19 @@ PASS.
 4. n8n + Telegram credentials для реального runtime; импорт/активация workflow.
 5. GitHub Actions `ci.yml`/`e2e.yml` (remote и secrets не настроены).
 
+### 2026-11-24 — Commercial Core phases 1–4
+
+Выполнено: Company/Contact enhancements, Proposal/Revision/Issue, Acceptance и
+lifecycle transitions, Orders (создание из accepted revision, статусы, `dueDate`,
+UI), OCC черновика (`expectedUpdatedAt` + монотонный `updatedAt`) поверх
+row-lock; unit 515/515, typecheck/lint/build PASS.
+
+Осталось:
+
+1. ~~Изолированная БД~~ — **DONE (2026-12-03, изолированная test DB)**: миграции Commercial Core применены, `proposal-acceptance-race`, `proposal-edit-issue-race`, `proposal-client-fixation-race`, `commercial-core-workspace-guards` и `order-conversion` пройдены (16 файлов / 148 тестов PASS). Осталось: решение о применении миграций на dev-БД (`127.0.0.1:5432/bizpilot`) — за владельцем репозитория — и полный commercial E2E после реализации оплат.
+2. Payments/Refunds/finance analytics: endpoints, сервисы, UI.
+3. Docker/n8n/Telegram и GitHub Actions — без изменений, BLOCKED.
+
 ## 13. Журнал изменений плана
 
 | Дата       | Изменение                                                                                                                                          |
@@ -673,6 +729,7 @@ PASS.
 | 2026-11-21 | Zod обновлён до 4.6.7; `deepmerge-ts` 8.0.2; `pnpm audit --prod` — 0 известных уязвимостей; typecheck/unit 222/build PASS; integration 36/5 на изолированной схеме PASS |
 | 2026-11-22 | Согласованные этапы 4–8: preview tie-break `id`, UTC-окно тренда без алиасинга, E2E `dashboard.spec` без зависимости от seed, fail-closed E2E guard (`TEST_DATABASE_URL`, local-only, без reuse server), guard во всех DB integration-тестах, unit query-contract 5 тестов; lint/typecheck/unit 264/build PASS; integration/E2E NOT RUN (нет изолированной БД); визуальная приёмка не выполнена |
 | 2026-11-23 | Phase 1 acceptance выполнена на отдельном временном кластере PostgreSQL 16 (`127.0.0.1:55432`): миграции 3/3, seed ×2 (1/3/10/20/15/2), integration 49/7 PASS, E2E 12/12 PASS, аудит 0 cross-workspace, build 34 app routes + middleware, 40 screenshots без overflow/console errors; кластер остановлен и удалён; MANAGER и visual sign-off открыты |
+| 2026-11-24 | Commercial Core phases 1–4: Company/Contact, Proposal/Revision/Issue, Acceptance/lifecycle, Orders (accepted-revision conversion, forward-only статусы, dueDate); Decimal money, immutable snapshots, row-lock переходы; typecheck/lint/build PASS, unit 448 PASS; миграция и PostgreSQL integration NOT RUN (нет изолированной БД); Payments/Finance/E2E TODO |
 
 ## 14. Исправление критических дефектов (2026-11-19)
 
@@ -790,44 +847,63 @@ PASS.
 - MANAGER allow/deny не покрыт 12 E2E-сценариями.
 - Финальная фиксация изменений в Git ожидает отдельного разрешения пользователя.
 
-## 16. Коммерческое ядро: вопросы до реализации
+## 16. Коммерческое ядро: текущий статус и остаток
 
-Сквозной путь «клиент → коммерческое предложение → заказ → оплата» описан в
-`PROJECT_PLAYBOOK.md` как главный коммерческий сценарий, но схема и реализация
-в этом этапе не затрагивались. До проектирования модели нужны продуктовые
-решения по следующим вопросам.
+Продуктовый объём коммерческого ядра утверждён; прежний список вопросов
+«до реализации» закрыт. Актуальные решения и ограничения:
 
-1. **Структура предложения.** Из каких сущностей состоит предложение (позиции,
-   количество, цена за единицу, скидка, итог)? Допускаются ли произвольные
-   текстовые строки, несколько валют в одном предложении, несколько скидок?
-2. **Редакции и история.** Нужны ли версии/редакции предложения и неизменяемые
-   снимки отправленных клиенту редакций? Кто и когда может выпустить новую
-   редакцию, что видит клиент, как связываются редакции с заказом?
-3. **Acceptance.** Что считается принятием предложения: явное подтверждение
-   пользователя, отметка менеджера, загруженный документ, электронная подпись
-   или внешний статус? Нужны ли срок действия и причина отказа?
-4. **Преобразование в заказ.** Создаётся ли заказ из предложения один-к-одному,
-   частично или вручную? Копируются ли позиции/цены/скидки, можно ли изменить
-   их после создания заказа, что происходит при повторном преобразовании?
-5. **Валюты и налоги.** Валюта задаётся на workspace, клиента, предложение или
-   заказ? Нужны ли несколько валют, курсы, налоги включённые/исключённые,
-   ставки и правила округления? Как хранится история курса/ставки?
-6. **Частичные и полные оплаты.** Как учитываются несколько платежей по заказу,
-   частичная оплата, переплата, возврат и отмена платежа? Связывается ли платёж
-   с конкретной позицией или только с заказом?
-7. **Задолженность.** Рассчитывается ли задолженность из платежей или хранится
-   отдельным статусом? Нужны ли сроки оплаты, aging, напоминания и правила
-   закрытия задолженности?
-8. **Провайдер платежей.** Планируется ли интеграция с платёжным провайдером
-   (webhooks, идемпотентность, возвраты, PCI-scope) или MVP ограничивается
-   ручной фиксацией оплат? Кто подтверждает фактическое поступление денег?
-9. **Связь сущностей с клиентом и workspace.** Какая модель клиента является
-   основной (Contact, Company или обе)? Как предложения, заказы и платежи
-   проверяются на принадлежность текущему workspace, что происходит при
-   удалении/смене клиента и какие FK-правила допустимы?
-10. **Права и аудит.** Кто может создавать, согласовывать, принимать, отменять
-    предложение, заказ и платёж (ADMIN/MANAGER/OPERATOR)? Какие действия должны
-    попадать в ActivityLog и какие документы считаются юридически значимыми?
+1. **Company/Contact.** Company — отдельная сущность Workspace с реквизитами;
+   Contact получил `companyId`, `position`, `inn`, `address`. Company опционален
+   для B2C; если указаны и Company, и Contact, контакт должен принадлежать этой
+   компании. Legacy `Contact.company` синхронизируется, но источником связи не
+   является.
+2. **Proposal/Revision.** КП имеет номер в Workspace, редакции, позиции, скидку,
+   налог и точные Decimal-итоги. Выпущенная редакция неизменяема: фиксируются
+   `issuedAt` (серверное время), `clientSnapshot` и состав позиций. Изменения —
+   только новой редакцией; при наличии заказа новая редакция запрещена.
+3. **Acceptance.** `acceptedAt` — фактический момент подтверждения, который
+   указывает ADMIN/MANAGER; будущее время запрещено. Серверный `createdAt`
+   записи Acceptance хранится отдельно. `validUntil` — date-only и включает весь
+   указанный UTC-день; истечение начинается в 00:00 UTC следующего дня.
+4. **Lifecycle.** Accept/decline/expire сериализуются `SELECT ... FOR UPDATE` по
+   Proposal и ProposalRevision в одной транзакции; допустим только переход из
+   `ISSUED` без Acceptance. Агрегат повторяет статус текущей редакции.
+5. **Workspace isolation.** Все коммерческие таблицы содержат `workspaceId`;
+   связи проверяются до записи, relation-чтение составляется только из scoped-
+   запросов. Чужой/несуществующий ID → 404.
 
-До ответов на эти вопросы коммерческие сущности, миграции, API и UI не
-добавляются.
+Фактические проверки 2026-11-24:
+
+| Проверка | Команда/метод | Результат |
+| --- | --- | --- |
+| Typecheck | `pnpm typecheck` | PASS, 0 ошибок |
+| Lint | `pnpm lint` | PASS, 0 ошибок |
+| Build | `pnpm build` | PASS; добавлены `/orders`, `/orders/[id]`, `/api/orders`, `/api/orders/[id]` |
+| Unit (все) | `pnpm test:unit` | PASS, 515/515, 36 файлов |
+| Unit (Commercial Core) | `pnpm exec vitest run` по Company/Proposal/routes/migration suites | PASS, 156/156 |
+| Миграция БД | `pnpm prisma migrate deploy` | **PASS (test DB)**: применена на изолированной `127.0.0.1:54329/bizpilot_test` 2026-12-03; `pnpm prisma:status:test` — 5 миграций, `Database schema is up to date!`. На dev-БД (`127.0.0.1:5432/bizpilot`) **не применена** |
+| PostgreSQL concurrency | `proposal-acceptance-race.integration.test.ts` | **PASS (test DB)**: 2026-12-03, изолированная test DB, 16 файлов / 148 тестов |
+| PostgreSQL edit/issue race | `proposal-edit-issue-race.integration.test.ts` (deterministic barrier: `pg_locks` waiters on the holder xid) | **PASS (test DB)**: 2026-12-03, изолированная test DB |
+| PostgreSQL client fixation | `proposal-client-fixation-race.integration.test.ts` (deterministic barrier: `pg_blocking_pids` on Contact lock) | **PASS (test DB)**: 2026-12-03, изолированная test DB; к dev БД не направлялся |
+| PostgreSQL workspace guards | `commercial-core-workspace-guards.integration.test.ts` (raw SQL, structural SQLSTATE 23503; `ProposalItem.revisionId`; независимые parent move / child insert-update транзакции) | **PASS (test DB)**: 2026-12-03, SQLSTATE `23503` подтверждён на реальном PostgreSQL; к dev БД не направлялся |
+| PostgreSQL orders | `order-conversion.integration.test.ts` | **PASS (test DB)**: 2026-12-03, изолированная test DB |
+| Полный commercial E2E | сквозной сценарий | **PASS**: 22/22 E2E, 2026-12-03 |
+
+Остаток:
+
+- **Orders** — реализованы на уровне кода и unit-тестов; конверсия и
+  уникальность подтверждены integration-тестом на изолированной test DB
+  (2026-12-03). Commercial E2E отсутствует.
+- **Payments, Refunds, finance analytics** — DONE (2026-12-03): сервис, 6 роутов,
+  unit + integration concurrency + UI финансового блока.
+- **Полный commercial E2E** — DONE (2026-12-03): `commercial-core.spec.ts` PASS.
+- **DB validation** — на изолированной test DB подтверждено (5 миграций,
+  integration 16 файлов / 148 тестов PASS, 2026-12-03). На dev-БД
+  (`127.0.0.1:5432/bizpilot`) миграции Commercial Core **применены**
+  2026-12-03; защита активна на обеих БД.
+- **Commercial Core не завершён**: phases 1–4 подтверждены на уровне кода,
+  unit- и integration-тестов на изолированной БД; полный E2E и оплаты
+  отсутствуют.
+
+Внешние блокеры проекта не изменились: Docker Compose, реальный n8n и Telegram
+по-прежнему **BLOCKED** (нет Docker/credentials).
