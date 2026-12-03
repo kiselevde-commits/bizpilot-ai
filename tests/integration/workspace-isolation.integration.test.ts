@@ -1,4 +1,4 @@
-// Must stay first: it refuses an unsafe target before Prisma is imported.
+﻿// Must stay first: it refuses an unsafe target before Prisma is imported.
 import "./helpers/enforce-test-database";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -7,6 +7,13 @@ import type { SessionUser } from "@/lib/auth/session";
 import { deleteLead, getLead, listLeads, updateLead } from "@/services/lead.service";
 import { getContact, listContacts } from "@/services/contact.service";
 import { getTask, listTasks } from "@/services/task.service";
+import {
+  cleanupFixtureScope,
+  createFixtureScope,
+  purgeStaleFixtures,
+  registerFixtureWorkspace,
+  type FixtureScope,
+} from "../helpers/test-fixtures";
 
 /**
  * Real PostgreSQL checks for Workspace isolation (IDOR/BOLA).
@@ -25,88 +32,93 @@ let taskBId = "";
 let userA: SessionUser;
 let userBId = "";
 
+let scope: FixtureScope;
+
 beforeAll(async () => {
-  const workspaceA = await prisma.workspace.create({
-    data: { name: `Isolation A ${suffix}`, slug: `iso-a-${suffix}` },
-  });
-  const workspaceB = await prisma.workspace.create({
-    data: { name: `Isolation B ${suffix}`, slug: `iso-b-${suffix}` },
-  });
-  workspaceAId = workspaceA.id;
-  workspaceBId = workspaceB.id;
+  await purgeStaleFixtures(["Isolation A", "Isolation B", "iso-a-", "iso-b-"]);
+  scope = await createFixtureScope("workspace-isolation");
 
-  const adminA = await prisma.user.create({
-    data: {
+  try {
+    const workspaceA = await prisma.workspace.create({
+      data: { name: `Isolation A ${suffix}`, slug: `iso-a-${suffix}` },
+    });
+    registerFixtureWorkspace(scope, workspaceA.id);
+    const workspaceB = await prisma.workspace.create({
+      data: { name: `Isolation B ${suffix}`, slug: `iso-b-${suffix}` },
+    });
+    registerFixtureWorkspace(scope, workspaceB.id);
+    workspaceAId = workspaceA.id;
+    workspaceBId = workspaceB.id;
+
+    const adminA = await prisma.user.create({
+      data: {
+        workspaceId: workspaceAId,
+        name: "Admin A",
+        email: `admin-a-${suffix}@example.test`,
+        passwordHash: "not-used-in-this-test",
+        role: "ADMIN",
+      },
+    });
+    const adminB = await prisma.user.create({
+      data: {
+        workspaceId: workspaceBId,
+        name: "Admin B",
+        email: `admin-b-${suffix}@example.test`,
+        passwordHash: "not-used-in-this-test",
+        role: "ADMIN",
+      },
+    });
+    userBId = adminB.id;
+
+    userA = {
+      id: adminA.id,
+      name: adminA.name,
+      email: adminA.email,
+      role: "ADMIN",
       workspaceId: workspaceAId,
-      name: "Admin A",
-      email: `admin-a-${suffix}@example.test`,
-      passwordHash: "not-used-in-this-test",
-      role: "ADMIN",
-    },
-  });
-  const adminB = await prisma.user.create({
-    data: {
-      workspaceId: workspaceBId,
-      name: "Admin B",
-      email: `admin-b-${suffix}@example.test`,
-      passwordHash: "not-used-in-this-test",
-      role: "ADMIN",
-    },
-  });
-  userBId = adminB.id;
+      workspaceName: workspaceA.name,
+    };
 
-  userA = {
-    id: adminA.id,
-    name: adminA.name,
-    email: adminA.email,
-    role: "ADMIN",
-    workspaceId: workspaceAId,
-    workspaceName: workspaceA.name,
-  };
+    const contactB = await prisma.contact.create({
+      data: {
+        workspaceId: workspaceBId,
+        name: `Foreign Contact ${suffix}`,
+        createdById: adminB.id,
+        updatedById: adminB.id,
+      },
+    });
+    contactBId = contactB.id;
 
-  const contactB = await prisma.contact.create({
-    data: {
-      workspaceId: workspaceBId,
-      name: `Foreign Contact ${suffix}`,
-      createdById: adminB.id,
-      updatedById: adminB.id,
-    },
-  });
-  contactBId = contactB.id;
+    const leadB = await prisma.lead.create({
+      data: {
+        workspaceId: workspaceBId,
+        title: `Foreign Lead ${suffix}`,
+        message: "Workspace B only",
+        contactId: contactB.id,
+        createdById: adminB.id,
+        updatedById: adminB.id,
+      },
+    });
+    leadBId = leadB.id;
 
-  const leadB = await prisma.lead.create({
-    data: {
-      workspaceId: workspaceBId,
-      title: `Foreign Lead ${suffix}`,
-      message: "Workspace B only",
-      contactId: contactB.id,
-      createdById: adminB.id,
-      updatedById: adminB.id,
-    },
-  });
-  leadBId = leadB.id;
-
-  const taskB = await prisma.task.create({
-    data: {
-      workspaceId: workspaceBId,
-      title: `Foreign Task ${suffix}`,
-      leadId: leadB.id,
-      createdById: adminB.id,
-      updatedById: adminB.id,
-    },
-  });
-  taskBId = taskB.id;
+    const taskB = await prisma.task.create({
+      data: {
+        workspaceId: workspaceBId,
+        title: `Foreign Task ${suffix}`,
+        leadId: leadB.id,
+        createdById: adminB.id,
+        updatedById: adminB.id,
+      },
+    });
+    taskBId = taskB.id;
+  } catch (error) {
+    await cleanupFixtureScope(scope);
+    throw error;
+  }
 });
 
 afterAll(async () => {
-  if (taskBId) await prisma.task.deleteMany({ where: { id: taskBId } });
-  if (leadBId) await prisma.lead.deleteMany({ where: { id: leadBId } });
-  if (contactBId) await prisma.contact.deleteMany({ where: { id: contactBId } });
-  if (workspaceBId) await prisma.user.deleteMany({ where: { workspaceId: workspaceBId } });
-  if (workspaceAId) await prisma.user.deleteMany({ where: { workspaceId: workspaceAId } });
-  if (workspaceBId) await prisma.workspace.deleteMany({ where: { id: workspaceBId } });
-  if (workspaceAId) await prisma.workspace.deleteMany({ where: { id: workspaceAId } });
-  await prisma.$disconnect();
+  await cleanupFixtureScope(scope);
 });
 
 describe("Workspace isolation (IDOR/BOLA)", () => {

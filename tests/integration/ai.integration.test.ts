@@ -1,3 +1,7 @@
+// Must stay first: the guard refuses an unsafe target before Prisma is imported.
+// This suite fully mocks Prisma and performs no database access; the guard stays
+// fail-closed here so a future de-mocking cannot silently target a non-test DB.
+import "./helpers/enforce-test-database";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { AIService } from "@/services/ai.service";
 import { MockAIProvider } from "@/lib/ai/provider";

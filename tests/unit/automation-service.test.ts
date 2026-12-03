@@ -437,28 +437,67 @@ describe("retryAutomationEvent", () => {
         status: "FAILED",
         createdAt: NOW,
         idempotencyKey: "lead.created:lead-1",
+        attempts: 2,
+        lastError: "test failure",
       })
       .mockResolvedValueOnce(makeEvent({ status: "RETRYING", attempts: 0 }));
 
     const result = await retryAutomationEvent(adminUser, EVENT_ID, NOW);
 
     expect(result.status).toBe("RETRYING");
-    expect(lastUpdateData()).toMatchObject({
-      status: "RETRYING",
-      attempts: 0,
-      nextRetryAt: NOW,
-      lastError: null,
-      lockedAt: null,
-      lockToken: null,
+
+    // The status flip is a guarded update: row identity, tenant and status are
+    // all part of the predicate, so a concurrent change cannot be overwritten.
+    expect(prismaMock.automationEvent.updateMany).toHaveBeenCalledTimes(1);
+    expect(prismaMock.automationEvent.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: EVENT_ID,
+        workspaceId: "workspace-a",
+        status: "FAILED",
+      },
+      data: {
+        status: "RETRYING",
+        attempts: 0,
+        nextRetryAt: NOW,
+        lastError: null,
+        lockedAt: null,
+        lockToken: null,
+      },
     });
-    expect(prismaMock.activityLog.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          action: "automation.retry_requested",
-          entityId: EVENT_ID,
-        }),
-      }),
-    );
+
+    // The delivery key must never be rewritten by a manual retry.
+    expect(lastUpdateData()).not.toHaveProperty("idempotencyKey");
+
+    expect(prismaMock.activityLog.create).toHaveBeenCalledWith({
+      data: {
+        workspaceId: "workspace-a",
+        entityType: "automation",
+        entityId: EVENT_ID,
+        action: "automation.retry_requested",
+        actorId: "admin-1",
+        metadata: { idempotencyKey: "lead.created:lead-1" },
+      },
+    });
+  });
+
+  it("rejects with CONFLICT when the guarded update matches no row", async () => {
+    prismaMock.automationEvent.findFirst.mockResolvedValueOnce({
+      id: EVENT_ID,
+      status: "FAILED",
+      createdAt: NOW,
+      idempotencyKey: "lead.created:lead-1",
+      attempts: 2,
+      lastError: "test failure",
+    });
+    // Another request already flipped the row between the read and the update.
+    prismaMock.automationEvent.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(retryAutomationEvent(adminUser, EVENT_ID, NOW)).rejects.toMatchObject({
+      code: "CONFLICT",
+    });
+
+    expect(prismaMock.activityLog.create).not.toHaveBeenCalled();
+    expect(prismaMock.automationEvent.findFirst).toHaveBeenCalledTimes(1);
   });
 
   it("forbids OPERATOR and MANAGER is allowed", async () => {

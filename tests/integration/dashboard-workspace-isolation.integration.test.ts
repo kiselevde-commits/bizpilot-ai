@@ -6,6 +6,13 @@ import { prisma } from "@/lib/database/prisma";
 import type { SessionUser } from "@/lib/auth/session";
 import { getDashboardData, hasDemoData } from "@/services/dashboard.service";
 import { listTasks } from "@/services/task.service";
+import {
+  cleanupFixtureScope,
+  createFixtureScope,
+  purgeStaleFixtures,
+  registerFixtureWorkspace,
+  type FixtureScope,
+} from "../helpers/test-fixtures";
 
 /**
  * Real PostgreSQL checks for Dashboard Workspace isolation.
@@ -59,253 +66,251 @@ function utcDayKey(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+let scope: FixtureScope;
+
 beforeAll(async () => {
-  const workspaceA = await prisma.workspace.create({
-    data: { name: `Dash Isolation A ${suffix}`, slug: `dash-iso-a-${suffix}` },
-  });
-  const workspaceB = await prisma.workspace.create({
-    data: { name: `Dash Isolation B ${suffix}`, slug: `dash-iso-b-${suffix}` },
-  });
-  const workspaceEmpty = await prisma.workspace.create({
-    data: { name: `Dash Isolation Empty ${suffix}`, slug: `dash-iso-empty-${suffix}` },
-  });
-  const workspaceTrend = await prisma.workspace.create({
-    data: { name: `Dash Isolation Trend ${suffix}`, slug: `dash-iso-trend-${suffix}` },
-  });
-  workspaceAId = workspaceA.id;
-  workspaceBId = workspaceB.id;
-  workspaceEmptyId = workspaceEmpty.id;
-  workspaceTrendId = workspaceTrend.id;
+  await purgeStaleFixtures(["Dash Isolation", "dash-iso-", "DASH_ISO_"]);
+  scope = await createFixtureScope("dashboard-workspace-isolation");
 
-  const adminA = await prisma.user.create({
-    data: {
+  try {
+    const workspaceA = await prisma.workspace.create({
+      data: { name: `Dash Isolation A ${suffix}`, slug: `dash-iso-a-${suffix}` },
+    });
+    registerFixtureWorkspace(scope, workspaceA.id);
+    const workspaceB = await prisma.workspace.create({
+      data: { name: `Dash Isolation B ${suffix}`, slug: `dash-iso-b-${suffix}` },
+    });
+    registerFixtureWorkspace(scope, workspaceB.id);
+    const workspaceEmpty = await prisma.workspace.create({
+      data: { name: `Dash Isolation Empty ${suffix}`, slug: `dash-iso-empty-${suffix}` },
+    });
+    registerFixtureWorkspace(scope, workspaceEmpty.id);
+    const workspaceTrend = await prisma.workspace.create({
+      data: { name: `Dash Isolation Trend ${suffix}`, slug: `dash-iso-trend-${suffix}` },
+    });
+    registerFixtureWorkspace(scope, workspaceTrend.id);
+    workspaceAId = workspaceA.id;
+    workspaceBId = workspaceB.id;
+    workspaceEmptyId = workspaceEmpty.id;
+    workspaceTrendId = workspaceTrend.id;
+
+    const adminA = await prisma.user.create({
+      data: {
+        workspaceId: workspaceAId,
+        name: `Admin A ${suffix}`,
+        email: `dash-admin-a-${suffix}@example.test`,
+        passwordHash: "not-used-in-this-test",
+        role: "ADMIN",
+      },
+    });
+    const adminB = await prisma.user.create({
+      data: {
+        workspaceId: workspaceBId,
+        name: secrets.userBName,
+        email: secrets.userBEmail,
+        passwordHash: "not-used-in-this-test",
+        role: "ADMIN",
+      },
+    });
+    const adminEmpty = await prisma.user.create({
+      data: {
+        workspaceId: workspaceEmptyId,
+        name: `Admin Empty ${suffix}`,
+        email: `dash-admin-empty-${suffix}@example.test`,
+        passwordHash: "not-used-in-this-test",
+        role: "ADMIN",
+      },
+    });
+    const adminTrend = await prisma.user.create({
+      data: {
+        workspaceId: workspaceTrendId,
+        name: `Admin Trend ${suffix}`,
+        email: `dash-admin-trend-${suffix}@example.test`,
+        passwordHash: "not-used-in-this-test",
+        role: "ADMIN",
+      },
+    });
+    adminAId = adminA.id;
+    adminBId = adminB.id;
+    adminTrendId = adminTrend.id;
+
+    userA = {
+      id: adminA.id,
+      name: adminA.name,
+      email: adminA.email,
+      role: "ADMIN",
       workspaceId: workspaceAId,
-      name: `Admin A ${suffix}`,
-      email: `dash-admin-a-${suffix}@example.test`,
-      passwordHash: "not-used-in-this-test",
+      workspaceName: workspaceA.name,
+    };
+    userB = {
+      id: adminB.id,
+      name: adminB.name,
+      email: adminB.email,
       role: "ADMIN",
-    },
-  });
-  const adminB = await prisma.user.create({
-    data: {
       workspaceId: workspaceBId,
-      name: secrets.userBName,
-      email: secrets.userBEmail,
-      passwordHash: "not-used-in-this-test",
+      workspaceName: workspaceB.name,
+    };
+    userEmpty = {
+      id: adminEmpty.id,
+      name: adminEmpty.name,
+      email: adminEmpty.email,
       role: "ADMIN",
-    },
-  });
-  const adminEmpty = await prisma.user.create({
-    data: {
       workspaceId: workspaceEmptyId,
-      name: `Admin Empty ${suffix}`,
-      email: `dash-admin-empty-${suffix}@example.test`,
-      passwordHash: "not-used-in-this-test",
+      workspaceName: workspaceEmpty.name,
+    };
+    userTrend = {
+      id: adminTrend.id,
+      name: adminTrend.name,
+      email: adminTrend.email,
       role: "ADMIN",
-    },
-  });
-  const adminTrend = await prisma.user.create({
-    data: {
       workspaceId: workspaceTrendId,
-      name: `Admin Trend ${suffix}`,
-      email: `dash-admin-trend-${suffix}@example.test`,
-      passwordHash: "not-used-in-this-test",
-      role: "ADMIN",
-    },
-  });
-  adminAId = adminA.id;
-  adminBId = adminB.id;
-  adminTrendId = adminTrend.id;
+      workspaceName: workspaceTrend.name,
+    };
 
-  userA = {
-    id: adminA.id,
-    name: adminA.name,
-    email: adminA.email,
-    role: "ADMIN",
-    workspaceId: workspaceAId,
-    workspaceName: workspaceA.name,
-  };
-  userB = {
-    id: adminB.id,
-    name: adminB.name,
-    email: adminB.email,
-    role: "ADMIN",
-    workspaceId: workspaceBId,
-    workspaceName: workspaceB.name,
-  };
-  userEmpty = {
-    id: adminEmpty.id,
-    name: adminEmpty.name,
-    email: adminEmpty.email,
-    role: "ADMIN",
-    workspaceId: workspaceEmptyId,
-    workspaceName: workspaceEmpty.name,
-  };
-  userTrend = {
-    id: adminTrend.id,
-    name: adminTrend.name,
-    email: adminTrend.email,
-    role: "ADMIN",
-    workspaceId: workspaceTrendId,
-    workspaceName: workspaceTrend.name,
-  };
+    const contactA = await prisma.contact.create({
+      data: {
+        workspaceId: workspaceAId,
+        name: `Contact A ${suffix}`,
+        email: `dash-contact-a-${suffix}@example.test`,
+        createdById: adminAId,
+        updatedById: adminAId,
+      },
+    });
+    const contactB = await prisma.contact.create({
+      data: {
+        workspaceId: workspaceBId,
+        name: secrets.contactBName,
+        email: secrets.contactBEmail,
+        createdById: adminBId,
+        updatedById: adminBId,
+      },
+    });
 
-  const contactA = await prisma.contact.create({
-    data: {
-      workspaceId: workspaceAId,
-      name: `Contact A ${suffix}`,
-      email: `dash-contact-a-${suffix}@example.test`,
-      createdById: adminAId,
-      updatedById: adminAId,
-    },
-  });
-  const contactB = await prisma.contact.create({
-    data: {
-      workspaceId: workspaceBId,
-      name: secrets.contactBName,
-      email: secrets.contactBEmail,
-      createdById: adminBId,
-      updatedById: adminBId,
-    },
-  });
+    const leadAValid = await prisma.lead.create({
+      data: {
+        workspaceId: workspaceAId,
+        title: `${prefix} Lead A Valid`,
+        message: `${prefix} message A valid`,
+        priority: "HIGH",
+        status: "IN_PROGRESS",
+        contactId: contactA.id,
+        assignedToId: adminAId,
+        // Safely inside the 14-day window regardless of the day boundary.
+        createdAt: daysFromNow(-2),
+        createdById: adminAId,
+        updatedById: adminAId,
+      },
+    });
+    const leadALegacy = await prisma.lead.create({
+      data: {
+        workspaceId: workspaceAId,
+        title: `${prefix} Lead A Legacy`,
+        message: `${prefix} message A legacy`,
+        priority: "URGENT",
+        status: "NEW",
+        contactId: contactB.id,
+        assignedToId: adminBId,
+        // Distinct in-window day, so the trend proves per-Workspace scoping.
+        createdAt: daysFromNow(-6),
+        createdById: adminAId,
+        updatedById: adminAId,
+      },
+    });
+    const leadB = await prisma.lead.create({
+      data: {
+        workspaceId: workspaceBId,
+        title: secrets.leadBTitle,
+        message: secrets.leadBMessage,
+        priority: "URGENT",
+        status: "QUALIFIED",
+        contactId: contactA.id,
+        assignedToId: adminAId,
+        // Same in-window day as leadAValid: A's trend must not count it.
+        createdAt: daysFromNow(-2),
+        createdById: adminBId,
+        updatedById: adminBId,
+      },
+    });
+    const leadBOld = await prisma.lead.create({
+      data: {
+        workspaceId: workspaceBId,
+        title: `${prefix} SECRET_LEAD_B_OLD_${suffix}`,
+        message: `${prefix} message B old`,
+        priority: "URGENT",
+        status: "NEW",
+        createdAt: daysFromNow(-30),
+        createdById: adminBId,
+        updatedById: adminBId,
+      },
+    });
+    const leadBDemo = await prisma.lead.create({
+      data: {
+        workspaceId: workspaceBId,
+        title: `[DEMO] ${prefix} B demo ${suffix}`,
+        message: `${prefix} message B demo`,
+        // Defaults to MEDIUM priority: must never appear in the priority block.
+        createdById: adminBId,
+        updatedById: adminBId,
+      },
+    });
+    leadAValidId = leadAValid.id;
+    leadALegacyId = leadALegacy.id;
+    leadBId = leadB.id;
+    leadBOldId = leadBOld.id;
+    leadBDemoId = leadBDemo.id;
 
-  const leadAValid = await prisma.lead.create({
-    data: {
-      workspaceId: workspaceAId,
-      title: `${prefix} Lead A Valid`,
-      message: `${prefix} message A valid`,
-      priority: "HIGH",
-      status: "IN_PROGRESS",
-      contactId: contactA.id,
-      assignedToId: adminAId,
-      // Safely inside the 14-day window regardless of the day boundary.
-      createdAt: daysFromNow(-2),
-      createdById: adminAId,
-      updatedById: adminAId,
-    },
-  });
-  const leadALegacy = await prisma.lead.create({
-    data: {
-      workspaceId: workspaceAId,
-      title: `${prefix} Lead A Legacy`,
-      message: `${prefix} message A legacy`,
-      priority: "URGENT",
-      status: "NEW",
-      contactId: contactB.id,
-      assignedToId: adminBId,
-      // Distinct in-window day, so the trend proves per-Workspace scoping.
-      createdAt: daysFromNow(-6),
-      createdById: adminAId,
-      updatedById: adminAId,
-    },
-  });
-  const leadB = await prisma.lead.create({
-    data: {
-      workspaceId: workspaceBId,
-      title: secrets.leadBTitle,
-      message: secrets.leadBMessage,
-      priority: "URGENT",
-      status: "QUALIFIED",
-      contactId: contactA.id,
-      assignedToId: adminAId,
-      // Same in-window day as leadAValid: A's trend must not count it.
-      createdAt: daysFromNow(-2),
-      createdById: adminBId,
-      updatedById: adminBId,
-    },
-  });
-  const leadBOld = await prisma.lead.create({
-    data: {
-      workspaceId: workspaceBId,
-      title: `${prefix} SECRET_LEAD_B_OLD_${suffix}`,
-      message: `${prefix} message B old`,
-      priority: "URGENT",
-      status: "NEW",
-      createdAt: daysFromNow(-30),
-      createdById: adminBId,
-      updatedById: adminBId,
-    },
-  });
-  const leadBDemo = await prisma.lead.create({
-    data: {
-      workspaceId: workspaceBId,
-      title: `[DEMO] ${prefix} B demo ${suffix}`,
-      message: `${prefix} message B demo`,
-      // Defaults to MEDIUM priority: must never appear in the priority block.
-      createdById: adminBId,
-      updatedById: adminBId,
-    },
-  });
-  leadAValidId = leadAValid.id;
-  leadALegacyId = leadALegacy.id;
-  leadBId = leadB.id;
-  leadBOldId = leadBOld.id;
-  leadBDemoId = leadBDemo.id;
-
-  const taskAValid = await prisma.task.create({
-    data: {
-      workspaceId: workspaceAId,
-      title: `${prefix} Task A Valid`,
-      status: "TODO",
-      priority: "HIGH",
-      dueDate: daysFromNow(1),
-      leadId: leadAValidId,
-      contactId: contactA.id,
-      assignedToId: adminAId,
-      createdById: adminAId,
-      updatedById: adminAId,
-    },
-  });
-  const taskALegacy = await prisma.task.create({
-    data: {
-      workspaceId: workspaceAId,
-      title: `${prefix} Task A Legacy`,
-      status: "IN_PROGRESS",
-      priority: "URGENT",
-      dueDate: daysFromNow(2),
-      leadId: leadB.id,
-      contactId: contactB.id,
-      assignedToId: adminBId,
-      createdById: adminAId,
-      updatedById: adminAId,
-    },
-  });
-  await prisma.task.create({
-    data: {
-      workspaceId: workspaceBId,
-      title: secrets.taskBTitle,
-      status: "TODO",
-      priority: "URGENT",
-      dueDate: daysFromNow(-3),
-      leadId: leadAValidId,
-      contactId: contactA.id,
-      assignedToId: adminAId,
-      createdById: adminBId,
-      updatedById: adminBId,
-    },
-  });
-  taskAValidId = taskAValid.id;
-  taskALegacyId = taskALegacy.id;
+    const taskAValid = await prisma.task.create({
+      data: {
+        workspaceId: workspaceAId,
+        title: `${prefix} Task A Valid`,
+        status: "TODO",
+        priority: "HIGH",
+        dueDate: daysFromNow(1),
+        leadId: leadAValidId,
+        contactId: contactA.id,
+        assignedToId: adminAId,
+        createdById: adminAId,
+        updatedById: adminAId,
+      },
+    });
+    const taskALegacy = await prisma.task.create({
+      data: {
+        workspaceId: workspaceAId,
+        title: `${prefix} Task A Legacy`,
+        status: "IN_PROGRESS",
+        priority: "URGENT",
+        dueDate: daysFromNow(2),
+        leadId: leadB.id,
+        contactId: contactB.id,
+        assignedToId: adminBId,
+        createdById: adminAId,
+        updatedById: adminAId,
+      },
+    });
+    await prisma.task.create({
+      data: {
+        workspaceId: workspaceBId,
+        title: secrets.taskBTitle,
+        status: "TODO",
+        priority: "URGENT",
+        dueDate: daysFromNow(-3),
+        leadId: leadAValidId,
+        contactId: contactA.id,
+        assignedToId: adminAId,
+        createdById: adminBId,
+        updatedById: adminBId,
+      },
+    });
+    taskAValidId = taskAValid.id;
+    taskALegacyId = taskALegacy.id;
+  } catch (error) {
+    await cleanupFixtureScope(scope);
+    throw error;
+  }
 });
 
 afterAll(async () => {
-  try {
-    const workspaceIds = [workspaceAId, workspaceBId, workspaceEmptyId, workspaceTrendId].filter(
-      Boolean,
-    );
-
-    if (workspaceIds.length > 0) {
-      await prisma.task.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.lead.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.contact.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.activityLog.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.automationEvent.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.user.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
-    }
-  } finally {
-    await prisma.$disconnect();
-  }
+  await cleanupFixtureScope(scope);
 });
 
 describe("Dashboard Workspace isolation", () => {
@@ -326,9 +331,16 @@ describe("Dashboard Workspace isolation", () => {
   it("keeps the status funnel and the 14-day trend inside the Workspace", async () => {
     const data = await getDashboardData(userA);
 
-    expect(data.leadsByStatus).toEqual([
-      { status: "NEW", count: 1 },
+    // The service aggregates with `groupBy` and does not set `orderBy`, so the
+    // row order is whatever PostgreSQL returns. Assert the composition, not
+    // the order.
+    const byStatus = [...data.leadsByStatus].sort((a, b) =>
+      a.status.localeCompare(b.status),
+    );
+
+    expect(byStatus).toEqual([
       { status: "IN_PROGRESS", count: 1 },
+      { status: "NEW", count: 1 },
     ]);
 
     expect(data.leadsByDay).toHaveLength(14);

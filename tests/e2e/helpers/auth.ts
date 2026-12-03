@@ -32,7 +32,28 @@ export function demoPassword(): string {
   return password;
 }
 
+/**
+ * The credentials provider rate limits sign-in per client IP
+ * (`LOGIN_LIMIT = 5` attempts / 15 minutes in `auth.ts`). A full E2E run logs in
+ * far more often than that from a single address, which would turn later logins
+ * into `CredentialsSignin` failures and fail unrelated specs.
+ *
+ * Every login therefore presents its own client address via `x-forwarded-for`
+ * while the limit itself stays fully enabled. `tests/http-live/helpers.ts`
+ * uses the same technique.
+ */
+let loginIpCounter = 0;
+
+function nextLoginIp(): string {
+  loginIpCounter += 1;
+
+  // Distinct range from the per-role API addresses used by the live HTTP suite.
+  return `198.20.0.${loginIpCounter}`;
+}
+
 export async function login(page: Page, role: DemoRole = "ADMIN"): Promise<void> {
+  await page.setExtraHTTPHeaders({ "x-forwarded-for": nextLoginIp() });
+
   await page.goto("/login");
 
   await page.getByLabel("Email", { exact: true }).fill(DEMO_EMAILS[role]);

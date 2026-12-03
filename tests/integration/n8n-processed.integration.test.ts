@@ -1,4 +1,4 @@
-// Must stay first: it refuses an unsafe target before Prisma is imported.
+﻿// Must stay first: it refuses an unsafe target before Prisma is imported.
 import "./helpers/enforce-test-database";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -39,8 +39,6 @@ afterAll(async () => {
       WHERE "idempotency_key" = ANY(${Array.from(createdKeys)})
     `;
   }
-
-  await prisma.$disconnect();
 });
 
 describe("n8n_processed PostgreSQL dedupe", () => {

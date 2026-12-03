@@ -1,8 +1,15 @@
-// Must stay first: it refuses an unsafe target before Prisma is imported.
+﻿// Must stay first: it refuses an unsafe target before Prisma is imported.
 import "./helpers/enforce-test-database";
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "@/lib/database/prisma";
+import {
+  cleanupFixtureScope,
+  createFixtureScope,
+  purgeStaleFixtures,
+  registerFixtureWorkspace,
+  type FixtureScope,
+} from "../helpers/test-fixtures";
 import { dispatchPendingEvents, getAutomationStatus } from "@/services/automation.service";
 import type { N8nClient, N8nDispatchConfig } from "@/lib/integrations/n8n";
 import type { AutomationEvent } from "@prisma/client";
@@ -22,6 +29,7 @@ const CONFIG: N8nDispatchConfig = {
 };
 
 let workspaceId = "";
+let scope: FixtureScope;
 const createdIds: string[] = [];
 const staleClaimKeys: string[] = [];
 const createdWorkspaceIds: string[] = [];
@@ -70,11 +78,20 @@ async function createEvent(
 beforeAll(async () => {
   // Isolate this file from seed/demo/API-smoke data: all events belong to a
   // dedicated workspace created here and removed in afterAll.
-  const workspace = await prisma.workspace.create({
-    data: { name: "Outbox Integration", slug: `outbox-integration-${randomUUID()}` },
-  });
+  await purgeStaleFixtures(["Outbox Integration", "outbox-integration-"]);
+  scope = await createFixtureScope("automation-dispatch");
 
-  workspaceId = workspace.id;
+  try {
+    const workspace = await prisma.workspace.create({
+      data: { name: "Outbox Integration", slug: `outbox-integration-${randomUUID()}` },
+    });
+    registerFixtureWorkspace(scope, workspace.id);
+
+    workspaceId = workspace.id;
+  } catch (error) {
+    await cleanupFixtureScope(scope);
+    throw error;
+  }
 });
 
 afterEach(async () => {
@@ -102,12 +119,7 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
-  if (workspaceId) {
-    await prisma.automationEvent.deleteMany({ where: { workspaceId } });
-    await prisma.workspace.deleteMany({ where: { id: workspaceId } });
-  }
-
-  await prisma.$disconnect();
+  await cleanupFixtureScope(scope);
 });
 
 describe("outbox dispatcher against PostgreSQL", () => {

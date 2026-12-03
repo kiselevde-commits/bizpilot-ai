@@ -1,4 +1,4 @@
-// Must stay first: it refuses an unsafe target before Prisma is imported.
+﻿// Must stay first: it refuses an unsafe target before Prisma is imported.
 import "./helpers/enforce-test-database";
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
@@ -19,6 +19,13 @@ import { getContact } from "@/services/contact.service";
 import { DELETE as deleteLeadHttp, GET as getLeadHttp } from "@/app/api/leads/[id]/route";
 import { GET as getTaskHttp } from "@/app/api/tasks/[id]/route";
 import { GET as getContactHttp } from "@/app/api/contacts/[id]/route";
+import {
+  cleanupFixtureScope,
+  createFixtureScope,
+  purgeStaleFixtures,
+  registerFixtureWorkspace,
+  type FixtureScope,
+} from "../helpers/test-fixtures";
 
 /**
  * Real PostgreSQL checks for read-time Workspace isolation.
@@ -120,13 +127,21 @@ function mustContact(value: ContactReadRow | null): ContactReadRow {
   return value as ContactReadRow;
 }
 
+let scope: FixtureScope;
+
 beforeAll(async () => {
+  await purgeStaleFixtures(["Read Isolation", "read-iso-", "READ_ISO_"]);
+  scope = await createFixtureScope("workspace-read-isolation");
+
+  try {
   const workspaceA = await prisma.workspace.create({
     data: { name: `Read Isolation A ${suffix}`, slug: `read-iso-a-${suffix}` },
   });
+  registerFixtureWorkspace(scope, workspaceA.id);
   const workspaceB = await prisma.workspace.create({
     data: { name: `Read Isolation B ${suffix}`, slug: `read-iso-b-${suffix}` },
   });
+  registerFixtureWorkspace(scope, workspaceB.id);
   workspaceAId = workspaceA.id;
   workspaceBId = workspaceB.id;
 
@@ -310,28 +325,19 @@ beforeAll(async () => {
   taskAForLeadAId = taskAForLeadA.id;
   taskBForLeadAId = taskBForLeadA.id;
   taskForDeleteId = taskForDelete.id;
+  } catch (error) {
+    await cleanupFixtureScope(scope);
+    throw error;
+  }
 });
+
 
 beforeEach(() => {
   asUser(userA);
 });
 
 afterAll(async () => {
-  try {
-    const workspaceIds = [workspaceAId, workspaceBId].filter(Boolean);
-
-    if (workspaceIds.length > 0) {
-      await prisma.task.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.lead.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.contact.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.activityLog.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.automationEvent.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.user.deleteMany({ where: { workspaceId: { in: workspaceIds } } });
-      await prisma.workspace.deleteMany({ where: { id: { in: workspaceIds } } });
-    }
-  } finally {
-    await prisma.$disconnect();
-  }
+  await cleanupFixtureScope(scope);
 });
 
 describe("read-time Workspace isolation", () => {
