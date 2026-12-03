@@ -1,11 +1,21 @@
 import type {
+  AcceptanceMethod,
   AutomationEventStatus,
+  CompanyStatus,
   ContactStatus,
+  Currency,
+  DiscountType,
+  FinancialEventType,
   IntegrationStatus,
   LeadStatus,
+  OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
   Priority,
+  ProposalStatus,
   Role,
   TaskStatus,
+  TaxMode,
 } from "@prisma/client";
 
 export const ROLE_LABELS: Record<Role, string> = {
@@ -68,7 +78,6 @@ export const CUSTOMER_TYPE_LABELS: Record<string, string> = {
   unknown: "Неизвестно",
 };
 
-
 export const AUTOMATION_STATUS_LABELS: Record<AutomationEventStatus, string> = {
   PENDING: "Ожидает отправки",
   SENT: "Принято n8n",
@@ -83,11 +92,88 @@ export const INTEGRATION_STATUS_LABELS: Record<IntegrationStatus, string> = {
   ERROR: "Ошибка",
 };
 
+export const COMPANY_STATUS_LABELS: Record<CompanyStatus, string> = {
+  ACTIVE: "Активна",
+  INACTIVE: "Неактивна",
+};
+
+export const PROPOSAL_STATUS_LABELS: Record<ProposalStatus, string> = {
+  DRAFT: "Черновик",
+  ISSUED: "Выставлено",
+  ACCEPTED: "Принято",
+  DECLINED: "Отклонено",
+  EXPIRED: "Истекло",
+};
+
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  NEW: "Новый",
+  IN_PROGRESS: "В работе",
+  COMPLETED: "Завершён",
+  CANCELLED: "Отменён",
+};
+
+export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
+  UNPAID: "Не оплачен",
+  PARTIALLY_PAID: "Частично оплачен",
+  PAID: "Оплачен",
+  REFUNDED: "Возвращён",
+};
+
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  BANK_TRANSFER: "Банковский перевод",
+  CARD: "Карта",
+  CASH: "Наличные",
+  OTHER: "Другое",
+};
+
+export const ACCEPTANCE_METHOD_LABELS: Record<AcceptanceMethod, string> = {
+  IN_PERSON: "Лично",
+  PHONE: "По телефону",
+  EMAIL: "По email",
+  MESSENGER: "В мессенджере",
+};
+
+export const DISCOUNT_TYPE_LABELS: Record<DiscountType, string> = {
+  NONE: "Без скидки",
+  PERCENT: "Процент",
+  FIXED: "Фиксированная",
+};
+
+export const TAX_MODE_LABELS: Record<TaxMode, string> = {
+  NONE: "Без налога",
+  INCLUDED: "Включён в цену",
+  EXCLUDED: "Сверху",
+};
+
+export const FINANCIAL_EVENT_TYPE_LABELS: Record<FinancialEventType, string> = {
+  PAYMENT_RECORDED: "Платёж",
+  REFUND_RECORDED: "Возврат",
+};
+
+export const CURRENCY_LABELS: Record<Currency, string> = {
+  RUB: "Рубль",
+  USD: "Доллар",
+  EUR: "Евро",
+};
+
 export function formatDateTime(value: Date | string): string {
   return new Intl.DateTimeFormat("ru-RU", {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(new Date(value));
+}
+
+export function formatQuantity(value: string | number | { toString(): string }): string {
+  const raw =
+    typeof value === "string" || typeof value === "number" ? String(value) : value.toString();
+  const [integerPart = "0", fractionPart = ""] = raw.split(".");
+  const trimmedFraction = fractionPart.replace(/0+$/, "");
+
+  return trimmedFraction ? `${integerPart},${trimmedFraction}` : integerPart;
+}
+
+export function formatDate(value: Date | string): string {
+  return new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium" }).format(new Date(value));
 }
 
 export function formatDateTimeLocalInput(value: Date | string): string {
@@ -96,4 +182,3 @@ export function formatDateTimeLocalInput(value: Date | string): string {
 
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
-

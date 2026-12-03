@@ -23,7 +23,10 @@ export default auth((request) => {
 export const config = {
   // `.*\\..*` (escaped dot) skips files with extensions such as /favicon.ico,
   // while application routes like /dashboard still require a session.
+  // `api/test-only` is the test-only hook surface: its routes attest
+  // `NODE_ENV=test` themselves and answer 404 everywhere else, so they are not
+  // session-gated and can run before any login.
   matcher: [
-    "/((?!api/auth|api/webhooks|api/ai/health|_next/static|_next/image|favicon.ico|login|.*\\..*).*)",
+    "/((?!api/test-only|api/auth|api/webhooks|api/ai/health|_next/static|_next/image|favicon.ico|login|.*\\..*).*)",
   ],
 };

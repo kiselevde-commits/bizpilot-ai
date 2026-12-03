@@ -1,5 +1,5 @@
 import "server-only";
-import type { Role } from "@prisma/client";
+import type { Currency, Role } from "@prisma/client";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/database/prisma";
 import { AppError } from "@/lib/errors";
@@ -11,6 +11,7 @@ export type SessionUser = {
   role: Role;
   workspaceId: string;
   workspaceName: string;
+  workspaceDefaultCurrency?: Currency;
 };
 
 export async function getCurrentUser(): Promise<SessionUser | null> {
@@ -29,7 +30,7 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
       email: true,
       role: true,
       workspaceId: true,
-      workspace: { select: { name: true } },
+      workspace: { select: { name: true, defaultCurrency: true } },
     },
   });
 
@@ -44,6 +45,7 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     role: user.role,
     workspaceId: user.workspaceId,
     workspaceName: user.workspace.name,
+    workspaceDefaultCurrency: user.workspace.defaultCurrency,
   };
 }
 

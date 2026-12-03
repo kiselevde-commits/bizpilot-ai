@@ -2,17 +2,66 @@ import { AppError } from "@/lib/errors";
 
 const JSON_CONTENT_TYPE = "application/json";
 
-export function assertJsonContentType(request: Request): void {
+function assertJsonMediaType(request: Request, required: boolean): void {
   const contentType = request.headers.get("content-type");
 
   if (!contentType) {
-    throw new AppError("VALIDATION_ERROR", "Content-Type application/json is required");
+    if (required) {
+      throw new AppError("VALIDATION_ERROR", "Content-Type application/json is required");
+    }
+
+    return;
   }
 
   const mediaType = contentType.split(";")[0]?.trim().toLowerCase();
 
   if (mediaType !== JSON_CONTENT_TYPE) {
     throw new AppError("VALIDATION_ERROR", "Content-Type application/json is required");
+  }
+}
+
+export function assertJsonContentType(request: Request): void {
+  assertJsonMediaType(request, true);
+}
+
+/**
+ * No-body endpoints accept requests without a Content-Type (browser `fetch`
+ * always sends one), but a present Content-Type must still be JSON and the
+ * request must not carry a payload. This keeps the existing API error shape
+ * while rejecting misleading or oversized bodies before service work starts.
+ */
+export async function assertNoRequestBody(request: Request): Promise<void> {
+  assertJsonMediaType(request, false);
+
+  const contentLengthHeader = request.headers.get("content-length");
+
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+
+    if (!Number.isFinite(contentLength) || contentLength < 0) {
+      throw new AppError("VALIDATION_ERROR", "Invalid Content-Length header");
+    }
+
+    if (contentLength > 0) {
+      throw new AppError("VALIDATION_ERROR", "Request body is not allowed");
+    }
+  }
+
+  if (!request.body) {
+    return;
+  }
+
+  const reader = request.body.getReader();
+
+  try {
+    const { done, value } = await reader.read();
+
+    if (!done && value && value.byteLength > 0) {
+      await reader.cancel().catch(() => undefined);
+      throw new AppError("VALIDATION_ERROR", "Request body is not allowed");
+    }
+  } finally {
+    reader.releaseLock();
   }
 }
 

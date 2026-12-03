@@ -43,6 +43,26 @@ export const AUTOMATION_EVENT_STATUSES = [
   "RETRYING",
 ] as const;
 
+export const CURRENCIES = ["RUB", "USD", "EUR"] as const;
+
+export const COMPANY_STATUSES = ["ACTIVE", "INACTIVE"] as const;
+
+export const PROPOSAL_STATUSES = ["DRAFT", "ISSUED", "ACCEPTED", "DECLINED", "EXPIRED"] as const;
+
+export const DISCOUNT_TYPES = ["NONE", "PERCENT", "FIXED"] as const;
+
+export const TAX_MODES = ["NONE", "INCLUDED", "EXCLUDED"] as const;
+
+export const ACCEPTANCE_METHODS = ["IN_PERSON", "PHONE", "EMAIL", "MESSENGER"] as const;
+
+export const ORDER_STATUSES = ["NEW", "IN_PROGRESS", "COMPLETED", "CANCELLED"] as const;
+
+export const PAYMENT_STATUSES = ["UNPAID", "PARTIALLY_PAID", "PAID", "REFUNDED"] as const;
+
+export const PAYMENT_METHODS = ["BANK_TRANSFER", "CARD", "CASH", "OTHER"] as const;
+
+export const FINANCIAL_EVENT_TYPES = ["PAYMENT_RECORDED", "REFUND_RECORDED"] as const;
+
 export type RoleValue = (typeof ROLES)[number];
 export type LeadStatusValue = (typeof LEAD_STATUSES)[number];
 export type PriorityValue = (typeof PRIORITIES)[number];
@@ -55,3 +75,13 @@ export type AIAnalysisStatusValue = (typeof AI_ANALYSIS_STATUSES)[number];
 export type IntegrationTypeValue = (typeof INTEGRATION_TYPES)[number];
 export type IntegrationStatusValue = (typeof INTEGRATION_STATUSES)[number];
 export type AutomationEventStatusValue = (typeof AUTOMATION_EVENT_STATUSES)[number];
+export type CurrencyValue = (typeof CURRENCIES)[number];
+export type CompanyStatusValue = (typeof COMPANY_STATUSES)[number];
+export type ProposalStatusValue = (typeof PROPOSAL_STATUSES)[number];
+export type DiscountTypeValue = (typeof DISCOUNT_TYPES)[number];
+export type TaxModeValue = (typeof TAX_MODES)[number];
+export type AcceptanceMethodValue = (typeof ACCEPTANCE_METHODS)[number];
+export type OrderStatusValue = (typeof ORDER_STATUSES)[number];
+export type PaymentStatusValue = (typeof PAYMENT_STATUSES)[number];
+export type PaymentMethodValue = (typeof PAYMENT_METHODS)[number];
+export type FinancialEventTypeValue = (typeof FINANCIAL_EVENT_TYPES)[number];
