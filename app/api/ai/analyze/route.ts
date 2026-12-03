@@ -5,7 +5,7 @@ import { AIService } from "@/services/ai.service";
 import { assertJsonContentType, readJsonBody } from "@/lib/api/body-limit";
 import { handleApiError } from "@/lib/api/handle-error";
 import { assertSameOrigin } from "@/lib/api/origin";
-import { checkRateLimit } from "@/lib/api/server-handler";
+import { enforceRateLimit } from "@/lib/api/server-handler";
 import { z } from "zod";
 
 const AI_BODY_LIMIT = 256 * 1024;
@@ -22,7 +22,9 @@ export async function POST(request: NextRequest): Promise<Response> {
     const user = await requireUser();
 
     assertSameOrigin(request, process.env.APP_BASE_URL ?? request.nextUrl.origin);
-    checkRateLimit(`ai:user:${user.id}`, 10, 60 * 60 * 1000);
+    const limited = enforceRateLimit(`ai:user:${user.id}`, 10, 60 * 60 * 1000);
+
+    if (limited) return limited;
 
     assertJsonContentType(request);
     const rawBody = await readJsonBody(request, AI_BODY_LIMIT);

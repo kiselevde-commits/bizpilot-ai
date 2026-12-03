@@ -9,6 +9,7 @@ import {
 } from "@/services/contact.service";
 import { jsonSuccess, jsonError } from "@/lib/api/envelope";
 import { handleApiError } from "@/lib/api/handle-error";
+import { AppError } from "@/lib/errors";
 import { assertJsonContentType, readJsonBody } from "@/lib/api/body-limit";
 import { assertSameOrigin } from "@/lib/api/origin";
 
@@ -18,7 +19,7 @@ const CONTACT_STATUSES = ["NEW", "ACTIVE", "INACTIVE"];
 
 function validateContactUpdateBody(body: unknown): void {
   if (!body || typeof body !== "object") {
-    throw new Error("VALIDATION_ERROR: Invalid request body");
+    throw new AppError("VALIDATION_ERROR", "Invalid request body");
   }
 
   const obj = body as Record<string, unknown>;
@@ -27,6 +28,10 @@ function validateContactUpdateBody(body: unknown): void {
     name: (v: unknown) =>
       typeof v === "string" && v.trim().length > 0 && v.length <= 255,
     company: (v: unknown) => v == null || (typeof v === "string" && v.length <= 255),
+    companyId: (v: unknown) => v == null || (typeof v === "string" && v.length <= 36),
+    position: (v: unknown) => v == null || (typeof v === "string" && v.length <= 255),
+    inn: (v: unknown) => v == null || (typeof v === "string" && v.length <= 20),
+    address: (v: unknown) => v == null || (typeof v === "string" && v.length <= 500),
     email: (v: unknown) => v == null || (typeof v === "string" && v.length <= 254),
     phone: (v: unknown) => v == null || (typeof v === "string" && v.length <= 50),
     notes: (v: unknown) => v == null || (typeof v === "string" && v.length <= 2000),
@@ -36,7 +41,7 @@ function validateContactUpdateBody(body: unknown): void {
 
   for (const [key, validator] of Object.entries(validators)) {
     if (key in obj && !validator(obj[key])) {
-      throw new Error(`VALIDATION_ERROR: Invalid field ${key}`);
+      throw new AppError("VALIDATION_ERROR", `Invalid field ${key}`);
     }
   }
 }
@@ -79,6 +84,10 @@ export async function PATCH(
     const body = rawBody as Partial<{
       name: string;
       company: string | null;
+      companyId: string | null;
+      position: string | null;
+      inn: string | null;
+      address: string | null;
       email: string | null;
       phone: string | null;
       notes: string | null;
@@ -89,6 +98,10 @@ export async function PATCH(
 
     if (body.name !== undefined) input.name = String(body.name).trim();
     if (body.company !== undefined) input.company = body.company ?? null;
+    if (body.companyId !== undefined) input.companyId = body.companyId ?? null;
+    if (body.position !== undefined) input.position = body.position ?? null;
+    if (body.inn !== undefined) input.inn = body.inn ?? null;
+    if (body.address !== undefined) input.address = body.address ?? null;
     if (body.email !== undefined) input.email = body.email ?? null;
     if (body.phone !== undefined) input.phone = body.phone ?? null;
     if (body.notes !== undefined) input.notes = body.notes ?? null;

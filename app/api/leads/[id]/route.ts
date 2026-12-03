@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import { requireUser, requireRole } from "@/lib/auth/session";
 import { DELETE_ROLES } from "@/lib/auth/roles";
 import { getLead, updateLead, deleteLead, type LeadUpdateInput } from "@/services/lead.service";
@@ -6,51 +7,34 @@ import { jsonSuccess, jsonError } from "@/lib/api/envelope";
 import { handleApiError } from "@/lib/api/handle-error";
 import { assertJsonContentType, readJsonBody } from "@/lib/api/body-limit";
 import { assertSameOrigin } from "@/lib/api/origin";
+import {
+  CUSTOMER_TYPES,
+  LEAD_CATEGORIES,
+  LEAD_INTENTS,
+  LEAD_STATUSES,
+  PRIORITIES,
+} from "@/lib/constants";
 
 const LEAD_BODY_LIMIT = 256 * 1024;
 
-function validateLeadUpdateBody(body: unknown): void {
-  if (!body || typeof body !== "object") {
-    throw new Error("VALIDATION_ERROR: Invalid request body");
-  }
-
-  const obj = body as Record<string, unknown>;
-
-  const validators: Record<string, (v: unknown) => boolean> = {
-    title: (v: unknown) => typeof v === "string" && v.trim().length > 0 && v.length <= 255,
-    message: (v: unknown) => typeof v === "string" && v.length <= 20000,
-    source: (v: unknown) => v == null || (typeof v === "string" && v.length <= 100),
-    status: (v: unknown) =>
-      v == null ||
-      ["NEW", "ANALYZING", "QUALIFIED", "IN_PROGRESS", "WAITING", "CONVERTED", "REJECTED"].includes(
-        v as string,
-      ),
-    priority: (v: unknown) =>
-      v == null || ["LOW", "MEDIUM", "HIGH", "URGENT"].includes(v as string),
-    category: (v: unknown) =>
-      v == null ||
-      [
-        "business_automation",
-        "crm_integration",
-        "ai_bot",
-        "document_flow",
-        "web_app",
-        "other",
-      ].includes(v as string),
-    intent: (v: unknown) =>
-      v == null || ["request", "question", "complaint", "info", "other"].includes(v as string),
-    customerType: (v: unknown) =>
-      v == null || ["b2b", "b2c", "b2g", "unknown"].includes(v as string),
-    contactId: (v: unknown) => v == null || typeof v === "string",
-    assignedToId: (v: unknown) => v == null || typeof v === "string",
-  };
-
-  for (const [key, validator] of Object.entries(validators)) {
-    if (key in obj && !validator(obj[key])) {
-      throw new Error(`VALIDATION_ERROR: Invalid field ${key}`);
-    }
-  }
-}
+// Mirrors the checks previously enforced by the hand-written validator, so
+// valid requests keep the same behaviour while invalid ones return 400.
+const leadUpdateSchema = z.object({
+  title: z
+    .string()
+    .max(255)
+    .refine((value) => value.trim().length > 0)
+    .optional(),
+  message: z.string().max(20000).optional(),
+  source: z.string().max(100).nullish(),
+  status: z.enum(LEAD_STATUSES).nullish(),
+  priority: z.enum(PRIORITIES).nullish(),
+  category: z.enum(LEAD_CATEGORIES).nullish(),
+  intent: z.enum(LEAD_INTENTS).nullish(),
+  customerType: z.enum(CUSTOMER_TYPES).nullish(),
+  contactId: z.string().nullish(),
+  assignedToId: z.string().nullish(),
+});
 
 export async function GET(
   request: NextRequest,
@@ -85,20 +69,19 @@ export async function PATCH(
     assertSameOrigin(request, process.env.APP_BASE_URL ?? request.nextUrl.origin);
     assertJsonContentType(request);
     const rawBody = await readJsonBody(request, LEAD_BODY_LIMIT);
-    validateLeadUpdateBody(rawBody);
 
-    const body = rawBody as Partial<{
-      title: string;
-      message: string;
-      source: string | null;
-      status: string;
-      priority: string;
-      category: string | null;
-      intent: string | null;
-      customerType: string | null;
-      contactId: string | null;
-      assignedToId: string | null;
-    }>;
+    const parsed = leadUpdateSchema.safeParse(rawBody);
+
+    if (!parsed.success) {
+      return jsonError(
+        "VALIDATION_ERROR",
+        "Некорректные данные заявки",
+        400,
+        parsed.error.issues,
+      );
+    }
+
+    const body = parsed.data;
 
     const input: LeadUpdateInput = {};
 

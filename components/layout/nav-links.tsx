@@ -2,13 +2,26 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { CheckSquare, Inbox, LayoutDashboard, Settings, Sparkles, Users } from "lucide-react";
+import {
+  Building2,
+  CheckSquare,
+  FileText,
+  Inbox,
+  LayoutDashboard,
+  Settings,
+  ShoppingBag,
+  Sparkles,
+  Users,
+} from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Обзор", icon: LayoutDashboard },
   { href: "/leads", label: "Заявки", icon: Inbox },
   { href: "/crm", label: "Контакты", icon: Users },
+  { href: "/companies", label: "Организации", icon: Building2 },
+  { href: "/proposals", label: "Предложения", icon: FileText },
+  { href: "/orders", label: "Заказы", icon: ShoppingBag },
   { href: "/tasks", label: "Задачи", icon: CheckSquare },
   { href: "/ai-assistant", label: "AI-помощник", icon: Sparkles },
   { href: "/settings", label: "Настройки", icon: Settings },

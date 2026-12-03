@@ -1,5 +1,6 @@
 import "server-only";
 import { getContact } from "@/services/contact.service";
+import { listWorkspaceCompaniesSimple } from "@/services/company.service";
 import { requireUser } from "@/lib/auth/session";
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -15,7 +16,10 @@ export default async function ContactsEditPage({
   const { id } = await params;
   const user = await requireUser();
 
-  const contact = await getContact(user, id);
+  const [contact, companies] = await Promise.all([
+    getContact(user, id),
+    listWorkspaceCompaniesSimple(user),
+  ]);
 
   if (!contact) {
     notFound();
@@ -40,9 +44,14 @@ export default async function ContactsEditPage({
       <ContactForm
         mode="edit"
         contactId={contact.id}
+        companies={companies}
         initialData={{
           name: contact.name,
           company: contact.company,
+          companyId: contact.companyEntity?.id ?? null,
+          position: contact.position,
+          inn: contact.inn,
+          address: contact.address,
           email: contact.email,
           phone: contact.phone,
           notes: contact.notes,

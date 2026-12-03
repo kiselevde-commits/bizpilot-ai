@@ -4,7 +4,7 @@ import { handleApiError } from "@/lib/api/handle-error";
 import { jsonSuccess } from "@/lib/api/envelope";
 import { assertJsonContentType, readRawBody } from "@/lib/api/body-limit";
 import { getClientIp } from "@/lib/api/request-ip";
-import { buildRateLimitKey, checkRateLimit } from "@/lib/api/server-handler";
+import { buildRateLimitKey, enforceRateLimit } from "@/lib/api/server-handler";
 import { checkTimestamp, verifyHmacSignature } from "@/lib/security/hmac";
 import { getN8nCallbackSecret } from "@/lib/integrations/n8n";
 import { n8nCallbackSchema } from "@/lib/validation/automation";
@@ -17,11 +17,13 @@ const WEBHOOK_RATE_LIMIT = 1000;
 
 export async function POST(request: NextRequest): Promise<Response> {
   try {
-    checkRateLimit(
+    const limited = enforceRateLimit(
       buildRateLimitKey("webhook-n8n", getClientIp(request)),
       WEBHOOK_RATE_LIMIT,
       60_000,
     );
+
+    if (limited) return limited;
 
     assertJsonContentType(request);
 

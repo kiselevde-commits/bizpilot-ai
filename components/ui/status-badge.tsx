@@ -1,6 +1,19 @@
 import * as React from "react";
+import type { AIAnalysisStatus } from "@prisma/client";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils/cn";
+import {
+  AUTOMATION_STATUS_LABELS,
+  COMPANY_STATUS_LABELS,
+  CONTACT_STATUS_LABELS,
+  INTEGRATION_STATUS_LABELS,
+  LEAD_STATUS_LABELS,
+  ORDER_STATUS_LABELS,
+  PAYMENT_STATUS_LABELS,
+  PRIORITY_LABELS,
+  PROPOSAL_STATUS_LABELS,
+  TASK_STATUS_LABELS,
+} from "@/lib/utils/labels";
 
 export type StatusBadgeKind =
   | "lead"
@@ -9,7 +22,11 @@ export type StatusBadgeKind =
   | "priority"
   | "automation"
   | "integration"
-  | "analysis";
+  | "analysis"
+  | "company"
+  | "proposal"
+  | "order"
+  | "payment";
 
 type Tone =
   | "default"
@@ -68,51 +85,48 @@ const TONES: Record<StatusBadgeKind, Record<string, Tone>> = {
     SUCCESS: "success",
     FAILED: "destructive",
   },
+  company: {
+    ACTIVE: "success",
+    INACTIVE: "secondary",
+  },
+  proposal: {
+    DRAFT: "secondary",
+    ISSUED: "default",
+    ACCEPTED: "success",
+    DECLINED: "destructive",
+    EXPIRED: "outline",
+  },
+  order: {
+    NEW: "default",
+    IN_PROGRESS: "indigo",
+    COMPLETED: "success",
+    CANCELLED: "outline",
+  },
+  payment: {
+    UNPAID: "warning",
+    PARTIALLY_PAID: "indigo",
+    PAID: "success",
+    REFUNDED: "violet",
+  },
+};
+
+const ANALYSIS_STATUS_LABELS: Record<AIAnalysisStatus, string> = {
+  SUCCESS: "Успешно",
+  FAILED: "Ошибка",
 };
 
 const LABELS: Record<StatusBadgeKind, Record<string, string>> = {
-  lead: {
-    NEW: "Новая",
-    ANALYZING: "В анализе",
-    QUALIFIED: "Квалифицирована",
-    IN_PROGRESS: "В работе",
-    WAITING: "Ожидание",
-    CONVERTED: "Конвертирована",
-    REJECTED: "Отклонена",
-  },
-  task: {
-    TODO: "К выполнению",
-    IN_PROGRESS: "В работе",
-    DONE: "Выполнена",
-    CANCELLED: "Отменена",
-  },
-  contact: {
-    NEW: "Новый",
-    ACTIVE: "Активный",
-    INACTIVE: "Неактивный",
-  },
-  priority: {
-    LOW: "Низкий",
-    MEDIUM: "Средний",
-    HIGH: "Высокий",
-    URGENT: "Срочный",
-  },
-  automation: {
-    PENDING: "Ожидает отправки",
-    SENT: "Принято n8n",
-    DELIVERED: "Доставлено",
-    FAILED: "Ошибка",
-    RETRYING: "Ожидает повтора",
-  },
-  integration: {
-    NOT_CONFIGURED: "Не настроено",
-    ACTIVE: "Активно",
-    ERROR: "Ошибка",
-  },
-  analysis: {
-    SUCCESS: "Успешно",
-    FAILED: "Ошибка",
-  },
+  lead: LEAD_STATUS_LABELS,
+  task: TASK_STATUS_LABELS,
+  contact: CONTACT_STATUS_LABELS,
+  priority: PRIORITY_LABELS,
+  automation: AUTOMATION_STATUS_LABELS,
+  integration: INTEGRATION_STATUS_LABELS,
+  analysis: ANALYSIS_STATUS_LABELS,
+  company: COMPANY_STATUS_LABELS,
+  proposal: PROPOSAL_STATUS_LABELS,
+  order: ORDER_STATUS_LABELS,
+  payment: PAYMENT_STATUS_LABELS,
 };
 
 export function StatusBadge({

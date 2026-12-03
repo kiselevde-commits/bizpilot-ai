@@ -15,10 +15,20 @@ import { useHydrated } from "@/lib/hooks/use-hydrated";
 import { CONTACT_STATUSES } from "@/lib/constants";
 import { CONTACT_STATUS_LABELS } from "@/lib/utils/labels";
 
+type CompanyOption = {
+  id: string;
+  name: string;
+  inn: string | null;
+};
+
 type ContactFormProps = {
   initialData?: {
     name: string;
     company?: string | null;
+    companyId?: string | null;
+    position?: string | null;
+    inn?: string | null;
+    address?: string | null;
     email?: string | null;
     phone?: string | null;
     notes?: string | null;
@@ -26,6 +36,7 @@ type ContactFormProps = {
   };
   mode: "create" | "edit";
   contactId?: string;
+  companies?: CompanyOption[];
 };
 
 type DuplicateCandidate = {
@@ -39,13 +50,22 @@ type DuplicateCandidate = {
 type ContactPayload = {
   name: string;
   company: string | null;
+  companyId: string | null;
+  position: string | null;
+  inn: string | null;
+  address: string | null;
   email: string | null;
   phone: string | null;
   notes: string | null;
   status: string | undefined;
 };
 
-export function ContactForm({ initialData, mode, contactId }: ContactFormProps) {
+export function ContactForm({
+  initialData,
+  mode,
+  contactId,
+  companies = [],
+}: ContactFormProps) {
   const router = useRouter();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +142,10 @@ export function ContactForm({ initialData, mode, contactId }: ContactFormProps) 
     const payload: ContactPayload = {
       name: String(formData.get("name") ?? ""),
       company: (formData.get("company") as string) || null,
+      companyId: (formData.get("companyId") as string) || null,
+      position: (formData.get("position") as string) || null,
+      inn: (formData.get("inn") as string) || null,
+      address: (formData.get("address") as string) || null,
       email: (formData.get("email") as string) || null,
       phone: (formData.get("phone") as string) || null,
       notes: (formData.get("notes") as string) || null,
@@ -234,6 +258,55 @@ export function ContactForm({ initialData, mode, contactId }: ContactFormProps) 
                 </option>
               ))}
             </Select>
+          </div>
+          <div className="flex flex-col gap-1.5 md:col-span-2">
+            <Label htmlFor="companyId">Организация из базы</Label>
+            <Select
+              id="companyId"
+              name="companyId"
+              defaultValue={initialData?.companyId ?? ""}
+            >
+              <option value="">Без организации</option>
+              {companies.map((company) => (
+                <option key={company.id} value={company.id}>
+                  {company.inn ? `${company.name} · ИНН ${company.inn}` : company.name}
+                </option>
+              ))}
+            </Select>
+            <p className="text-[11px] text-muted-foreground">
+              Свяжите контактное лицо с организацией, чтобы видеть общую историю сделок.
+            </p>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="position">Должность</Label>
+            <Input
+              id="position"
+              maxLength={255}
+              defaultValue={initialData?.position ?? ""}
+              placeholder="Например, директор по закупкам"
+              name="position"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="inn">ИНН (для физлица / ИП)</Label>
+            <Input
+              id="inn"
+              maxLength={20}
+              inputMode="numeric"
+              defaultValue={initialData?.inn ?? ""}
+              placeholder="10 или 12 цифр"
+              name="inn"
+            />
+          </div>
+          <div className="flex flex-col gap-1.5 md:col-span-2">
+            <Label htmlFor="address">Адрес</Label>
+            <Input
+              id="address"
+              maxLength={500}
+              defaultValue={initialData?.address ?? ""}
+              placeholder="Город, улица, дом"
+              name="address"
+            />
           </div>
         </CardContent>
       </Card>
