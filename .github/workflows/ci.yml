@@ -128,10 +128,11 @@ jobs:
   http-live:
     name: Live HTTP security (PostgreSQL)
     runs-on: ubuntu-latest
-    # Owner decision D-009.5: the live HTTP suite is reported first and is not a
-    # merge gate yet. It must stay green on several runs before promotion.
-    # temporary: promoted to merge-gate after stability confirmation (owner decision D-009.5)
-    continue-on-error: true
+    # Merge gate since 2026-12-06 (Phase 2). Stability criterion was fixed
+    # BEFORE the series: >=3 consecutive green http-live runs on ubuntu-latest,
+    # same HEAD, no retries, within one UTC day. Met on HEAD fa030c4:
+    #   47574824797 (push), 47575190871 (dispatch), 47575521068 (dispatch).
+    # A red run does not roll this back; the flake is fixed instead.
     needs: [lint, typecheck, unit]
     env:
       # scripts/run-http-live-server.mjs fail-closes on anything that is not
