@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { buildAIProvider, AIProviderError, type AIProviderConfig } from "@/lib/ai/provider";
 import { AIAnalysisResponseSchema, GenerateReplyResponseSchema } from "@/lib/ai/schema";
 import { buildReplySystemPrompt, buildSystemPrompt, wrapUserInput } from "@/lib/ai/prompt";
+import { parseAiTimeoutMs } from "@/lib/ai/timeout";
 import { filterExtractedContacts } from "@/lib/ai/contacts";
 
 const SYNTHETIC_LEAD_TEXT =
@@ -55,7 +56,7 @@ async function main(): Promise<void> {
     baseUrl: (process.env.AI_BASE_URL ?? "").replace(/\/+$/, ""),
     apiKey: process.env.AI_API_KEY ?? "",
     model: process.env.AI_MODEL ?? "",
-    timeoutMs: Number(process.env.AI_TIMEOUT_MS ?? 60000),
+    timeoutMs: parseAiTimeoutMs(process.env.AI_TIMEOUT_MS),
   };
 
   const provider = buildAIProvider(config, false);

@@ -92,6 +92,62 @@ describe("AIAnalysisResponseSchema", () => {
     expect(result.success).toBe(false);
   });
 
+  it("принимает пустой scoreBreakdown", () => {
+    const result = AIAnalysisResponseSchema.safeParse({ ...valid, scoreBreakdown: {} });
+    expect(result.success).toBe(true);
+  });
+
+  it("принимает scoreBreakdown с 10 ключами и ключом длиной 100 символов", () => {
+    const breakdown = {
+      ["k".repeat(100)]: 100,
+      ...Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`factor-${index}`, index])),
+    };
+    const result = AIAnalysisResponseSchema.safeParse({ ...valid, scoreBreakdown: breakdown });
+    expect(result.success).toBe(true);
+  });
+
+  it("отклоняет scoreBreakdown с более чем 10 ключами", () => {
+    const breakdown = Object.fromEntries(
+      Array.from({ length: 11 }, (_, index) => [`factor-${index}`, index]),
+    );
+    const result = AIAnalysisResponseSchema.safeParse({ ...valid, scoreBreakdown: breakdown });
+    expect(result.success).toBe(false);
+  });
+
+  it("отклоняет ключ scoreBreakdown длиннее 100 символов", () => {
+    const result = AIAnalysisResponseSchema.safeParse({
+      ...valid,
+      scoreBreakdown: { ["k".repeat(101)]: 50 },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("отклоняет пустой ключ scoreBreakdown", () => {
+    const result = AIAnalysisResponseSchema.safeParse({
+      ...valid,
+      scoreBreakdown: { "": 50 },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it("отклоняет значения scoreBreakdown вне диапазона 0-100", () => {
+    expect(
+      AIAnalysisResponseSchema.safeParse({ ...valid, scoreBreakdown: { relevance: -1 } }).success,
+    ).toBe(false);
+    expect(
+      AIAnalysisResponseSchema.safeParse({ ...valid, scoreBreakdown: { relevance: 101 } }).success,
+    ).toBe(false);
+  });
+
+  it("отклоняет дробные и нечисловые значения scoreBreakdown", () => {
+    expect(
+      AIAnalysisResponseSchema.safeParse({ ...valid, scoreBreakdown: { relevance: 50.5 } }).success,
+    ).toBe(false);
+    expect(
+      AIAnalysisResponseSchema.safeParse({ ...valid, scoreBreakdown: { relevance: "50" } }).success,
+    ).toBe(false);
+  });
+
   it("require все обязательные поля", () => {
     const result = AIAnalysisResponseSchema.safeParse({});
     expect(result.success).toBe(false);

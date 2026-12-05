@@ -59,31 +59,64 @@ export function isAIProviderConfigured(settings: AIProviderSettings): boolean {
   return missingAISettings(settings).length === 0;
 }
 
+export type AIProviderCallOptions = {
+  /** Per-attempt timeout; defaults to the provider configuration. */
+  timeoutMs?: number;
+};
+
 export interface AIProvider {
   readonly name: string;
   readonly model: string;
 
-  analyze(input: {
-    text: string;
-    systemPrompt: string;
-    maxOutputTokens: number;
-  }): Promise<{ result: AIAnalysisResult; tokensInput?: number; tokensOutput?: number }>;
+  analyze(
+    input: {
+      text: string;
+      systemPrompt: string;
+      maxOutputTokens: number;
+    },
+    options?: AIProviderCallOptions,
+  ): Promise<{ result: AIAnalysisResult; tokensInput?: number; tokensOutput?: number }>;
 
-  generateReply(input: {
-    text: string;
-    systemPrompt: string;
-    maxOutputTokens: number;
-  }): Promise<{ result: GenerateReplyResult; tokensInput?: number; tokensOutput?: number }>;
+  generateReply(
+    input: {
+      text: string;
+      systemPrompt: string;
+      maxOutputTokens: number;
+    },
+    options?: AIProviderCallOptions,
+  ): Promise<{ result: GenerateReplyResult; tokensInput?: number; tokensOutput?: number }>;
 }
 
+export type AIProviderErrorKind = "invalid-response";
+
+/**
+ * `kind` marks failures that were produced by the provider but are unusable
+ * (invalid or truncated JSON, empty content). They are retryable and surface
+ * as `AI_INVALID_RESPONSE`, never as a generic provider/HTTP error.
+ */
 export class AIProviderError extends Error {
   readonly status?: number;
+  readonly kind?: AIProviderErrorKind;
 
-  constructor(message: string, options?: { status?: number; cause?: unknown }) {
+  constructor(
+    message: string,
+    options?: { status?: number; cause?: unknown; kind?: AIProviderErrorKind },
+  ) {
     super(message, { cause: options?.cause });
     this.name = "AIProviderError";
     this.status = options?.status;
+    this.kind = options?.kind;
   }
+}
+
+/**
+ * Mock mode is a development/testing facility only. It is explicitly disabled
+ * in production, so a misconfigured deployment cannot silently work on fake AI.
+ */
+export function isMockAiEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.AI_PROVIDER === "mock" && env.ALLOW_MOCK_AI === "true" && env.NODE_ENV !== "production";
 }
 
 function parseJsonContent(content: string): unknown {
@@ -94,7 +127,10 @@ function parseJsonContent(content: string): unknown {
   try {
     return JSON.parse(candidate) as unknown;
   } catch (cause) {
-    throw new AIProviderError("AI provider returned invalid JSON", { cause });
+    throw new AIProviderError("AI provider returned invalid JSON", {
+      cause,
+      kind: "invalid-response",
+    });
   }
 }
 
@@ -126,6 +162,10 @@ function extractContactsFromText(text: string): ExtractedContacts | undefined {
 
 export function buildAIProvider(config: AIProviderConfig, mock: boolean): AIProvider {
   if (mock) {
+    if (process.env.NODE_ENV === "production") {
+      throw new AppError("AI_NOT_CONFIGURED", "Mock AI provider is not allowed in production");
+    }
+
     return new MockAIProvider();
   }
 
@@ -192,6 +232,129 @@ export class MockAIProvider implements AIProvider {
   }
 }
 
+/** Upper bound for any provider response body that is read into memory. */
+export const MAX_AI_RESPONSE_BODY_BYTES = 256 * 1024;
+
+type ChatCompletionChoice = {
+  message?: { content?: unknown };
+  text?: unknown;
+  finish_reason?: unknown;
+};
+
+type ChatCompletionPayload = {
+  choices?: ChatCompletionChoice[];
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+};
+
+function createAbortError(): DOMException {
+  return new DOMException("The operation was aborted", "AbortError");
+}
+
+/**
+ * Races an operation against an abort signal.
+ *
+ * The provider timer must cover the body read too, and a stub/stream that does
+ * not observe the signal would otherwise hang forever. The explicit race makes
+ * the timeout deterministic for both `fetch` and body consumption.
+ */
+async function raceWithAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    throw createAbortError();
+  }
+
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(createAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  try {
+    return await Promise.race([operation, aborted]);
+  } finally {
+    if (onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+}
+
+async function readBoundedBody(res: Response, signal: AbortSignal): Promise<string> {
+  const declaredLength = Number(res.headers.get("content-length"));
+
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_AI_RESPONSE_BODY_BYTES) {
+    await res.body?.cancel().catch(() => undefined);
+    throw new AIProviderError("AI provider response body too large");
+  }
+
+  const body = res.body;
+
+  // A bodiless/stubbed Response has no stream to read incrementally. The
+  // fallback still checks the cap before decoding.
+  if (!body) {
+    const buffer = await raceWithAbort(res.arrayBuffer(), signal);
+
+    if (buffer.byteLength > MAX_AI_RESPONSE_BODY_BYTES) {
+      throw new AIProviderError("AI provider response body too large");
+    }
+
+    return new TextDecoder().decode(buffer);
+  }
+
+  // Always read incrementally, even without Content-Length: allocating the
+  // whole body first would defeat the memory cap. Stop and cancel the stream
+  // as soon as the cumulative size exceeds the bound.
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
+  let totalBytes = 0;
+
+  const cancelOnAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal.addEventListener("abort", cancelOnAbort, { once: true });
+
+  try {
+    for (;;) {
+      const { done, value } = await raceWithAbort(reader.read(), signal);
+
+      // The abort listener cancels the reader, so a pending read may resolve
+      // as `done` in the same tick the abort rejection would have fired.
+      // Re-check the signal so a timed-out body always surfaces as AbortError.
+      if (signal.aborted) {
+        throw createAbortError();
+      }
+
+      if (done) {
+        break;
+      }
+
+      if (!value) {
+        continue;
+      }
+
+      totalBytes += value.byteLength;
+
+      if (totalBytes > MAX_AI_RESPONSE_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new AIProviderError("AI provider response body too large");
+      }
+
+      parts.push(decoder.decode(value, { stream: true }));
+    }
+
+    parts.push(decoder.decode());
+
+    return parts.join("");
+  } finally {
+    signal.removeEventListener("abort", cancelOnAbort);
+
+    try {
+      reader.releaseLock();
+    } catch {
+      // An outstanding read request can keep the lock; it is already cancelled.
+    }
+  }
+}
+
 class OpenAICompatibleProvider implements AIProvider {
   readonly name = "openai-compatible";
 
@@ -201,54 +364,102 @@ class OpenAICompatibleProvider implements AIProvider {
     return this.config.model;
   }
 
-  private async request(path: string, body: unknown): Promise<Response> {
+  /**
+   * Performs one chat-completion request and consumes the whole response body
+   * while the timeout is still armed: fetch headers alone must not disarm it.
+   * Never puts the response body into an error message.
+   */
+  private async postChatCompletion(
+    path: string,
+    body: unknown,
+    timeoutMs: number,
+  ): Promise<ChatCompletionPayload> {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const res = await fetch(`${this.config.baseUrl}${path}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${this.config.apiKey}`,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
+      const res = await raceWithAbort(
+        fetch(`${this.config.baseUrl}${path}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${this.config.apiKey}`,
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal,
+        }),
+        controller.signal,
+      );
 
-      return res;
+      if (!res.ok) {
+        // Consume the bounded error body so the connection is released, but
+        // never include its content in the persisted/returned error.
+        await readBoundedBody(res, controller.signal);
+
+        throw new AIProviderError(`AI provider error: HTTP ${res.status}`, {
+          status: res.status,
+        });
+      }
+
+      const raw = await readBoundedBody(res, controller.signal);
+
+      try {
+        return JSON.parse(raw) as ChatCompletionPayload;
+      } catch (cause) {
+        throw new AIProviderError("AI provider returned invalid response body", {
+          cause,
+          kind: "invalid-response",
+        });
+      }
     } finally {
       clearTimeout(timeoutId);
     }
   }
 
-  async analyze(input: {
-    text: string;
-    systemPrompt: string;
-    maxOutputTokens: number;
-  }): Promise<{ result: AIAnalysisResult; tokensInput?: number; tokensOutput?: number }> {
-    const res = await this.request("/chat/completions", {
-      model: this.config.model,
-      messages: [
-        { role: "system", content: input.systemPrompt },
-        { role: "user", content: `<<<USER_INPUT>>>\n${input.text}\n<<<END_USER_INPUT>>>` },
-      ],
-      temperature: 0.2,
-      max_tokens: input.maxOutputTokens,
-      response_format: { type: "json_object" },
-    });
+  async analyze(
+    input: {
+      text: string;
+      systemPrompt: string;
+      maxOutputTokens: number;
+    },
+    options?: AIProviderCallOptions,
+  ): Promise<{ result: AIAnalysisResult; tokensInput?: number; tokensOutput?: number }> {
+    const data = await this.postChatCompletion(
+      "/chat/completions",
+      {
+        model: this.config.model,
+        messages: [
+          { role: "system", content: input.systemPrompt },
+          // The service has already wrapped the user text with markers:
+          // wrapping again here would duplicate the marker pair.
+          { role: "user", content: input.text },
+        ],
+        temperature: 0.2,
+        max_tokens: input.maxOutputTokens,
+        response_format: { type: "json_object" },
+      },
+      options?.timeoutMs ?? this.config.timeoutMs,
+    );
 
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new AIProviderError(`AI provider error: ${res.status} ${text}`, { status: res.status });
+    const choice = data.choices?.[0];
+
+    if (choice?.finish_reason === "length") {
+      throw new AIProviderError("AI provider response truncated", {
+        kind: "invalid-response",
+      });
     }
 
-    const data = await res.json();
-
-    const content = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? "";
+    const content =
+      typeof choice?.message?.content === "string"
+        ? choice.message.content
+        : typeof choice?.text === "string"
+          ? choice.text
+          : "";
 
     if (!content) {
-      throw new AIProviderError("AI provider returned empty response");
+      throw new AIProviderError("AI provider returned empty response", {
+        kind: "invalid-response",
+      });
     }
 
     const parsed = parseJsonContent(content);
@@ -260,33 +471,48 @@ class OpenAICompatibleProvider implements AIProvider {
     };
   }
 
-  async generateReply(input: {
-    text: string;
-    systemPrompt: string;
-    maxOutputTokens: number;
-  }): Promise<{ result: GenerateReplyResult; tokensInput?: number; tokensOutput?: number }> {
-    const res = await this.request("/chat/completions", {
-      model: this.config.model,
-      messages: [
-        { role: "system", content: input.systemPrompt },
-        { role: "user", content: `<<<USER_INPUT>>>\n${input.text}\n<<<END_USER_INPUT>>>` },
-      ],
-      temperature: 0.3,
-      max_tokens: input.maxOutputTokens,
-      response_format: { type: "json_object" },
-    });
+  async generateReply(
+    input: {
+      text: string;
+      systemPrompt: string;
+      maxOutputTokens: number;
+    },
+    options?: AIProviderCallOptions,
+  ): Promise<{ result: GenerateReplyResult; tokensInput?: number; tokensOutput?: number }> {
+    const data = await this.postChatCompletion(
+      "/chat/completions",
+      {
+        model: this.config.model,
+        messages: [
+          { role: "system", content: input.systemPrompt },
+          { role: "user", content: input.text },
+        ],
+        temperature: 0.3,
+        max_tokens: input.maxOutputTokens,
+        response_format: { type: "json_object" },
+      },
+      options?.timeoutMs ?? this.config.timeoutMs,
+    );
 
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
-      throw new AIProviderError(`AI provider error: ${res.status} ${text}`, { status: res.status });
+    const choice = data.choices?.[0];
+
+    if (choice?.finish_reason === "length") {
+      throw new AIProviderError("AI provider response truncated", {
+        kind: "invalid-response",
+      });
     }
 
-    const data = await res.json();
-
-    const content = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.text ?? "";
+    const content =
+      typeof choice?.message?.content === "string"
+        ? choice.message.content
+        : typeof choice?.text === "string"
+          ? choice.text
+          : "";
 
     if (!content) {
-      throw new AIProviderError("AI provider returned empty response");
+      throw new AIProviderError("AI provider returned empty response", {
+        kind: "invalid-response",
+      });
     }
 
     const parsed = parseJsonContent(content);
@@ -296,7 +522,9 @@ class OpenAICompatibleProvider implements AIProvider {
         : undefined;
 
     if (typeof draftReply !== "string" || draftReply.trim().length === 0) {
-      throw new AIProviderError("AI provider returned invalid reply JSON");
+      throw new AIProviderError("AI provider returned invalid reply JSON", {
+        kind: "invalid-response",
+      });
     }
 
     return {

@@ -3,7 +3,9 @@ import {
   MockAIProvider,
   buildAIProvider,
   isAIProviderConfigured,
+  isMockAiEnabled,
   AIProviderError,
+  MAX_AI_RESPONSE_BODY_BYTES,
 } from "@/lib/ai/provider";
 import type { AIAnalysisResult, GenerateReplyResult } from "@/lib/ai/provider";
 import { AIAnalysisResponseSchema } from "@/lib/ai/schema";
@@ -326,5 +328,269 @@ describe("MockAIProvider", () => {
       const result: GenerateReplyResult = { draftReply: "ответ" };
       expect(result.draftReply).toBe("ответ");
     });
+  });
+});
+
+describe("OpenAICompatibleProvider response handling", () => {
+  const config = {
+    baseUrl: "https://example.test/v1",
+    apiKey: "test-key",
+    model: "test-model",
+    timeoutMs: 1000,
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  function stubJsonResponse(payload: unknown) {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("sends already-wrapped user text without adding a second marker pair", async () => {
+    const fetchMock = stubJsonResponse({
+      choices: [{ message: { content: '{"draftReply":"ok"}' } }],
+    });
+    const wrapped = "<<<USER_INPUT>>>\nТекст\n<<<END_USER_INPUT>>>";
+
+    const provider = buildAIProvider(config, false);
+    await provider.generateReply({ text: wrapped, systemPrompt: "system", maxOutputTokens: 100 });
+
+    const init = fetchMock.mock.calls[0]![1] as RequestInit;
+    const body = JSON.parse(init.body as string) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+
+    expect(body.messages[1]!.content).toBe(wrapped);
+    expect(body.messages[1]!.content.match(/<<<USER_INPUT>>>/g)).toHaveLength(1);
+    expect(body.messages[1]!.content.match(/<<<END_USER_INPUT>>>/g)).toHaveLength(1);
+  });
+
+  it("never embeds the provider error body in the error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response("SECRET_BODY_MARKER", { status: 500 })),
+    );
+
+    const provider = buildAIProvider(config, false);
+
+    let thrown: unknown;
+    try {
+      await provider.generateReply({
+        text: "Текст",
+        systemPrompt: "system",
+        maxOutputTokens: 100,
+      });
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBeInstanceOf(AIProviderError);
+    const providerError = thrown as AIProviderError;
+    expect(providerError.status).toBe(500);
+    expect(providerError.message).toBe("AI provider error: HTTP 500");
+    expect(providerError.message).not.toContain("SECRET_BODY_MARKER");
+  });
+
+  it("marks a length-truncated response as invalid-response", async () => {
+    stubJsonResponse({
+      choices: [{ message: { content: '{"draftReply":"ok"}' }, finish_reason: "length" }],
+    });
+
+    const provider = buildAIProvider(config, false);
+
+    await expect(
+      provider.generateReply({ text: "Текст", systemPrompt: "system", maxOutputTokens: 100 }),
+    ).rejects.toMatchObject({
+      name: "AIProviderError",
+      message: "AI provider response truncated",
+      kind: "invalid-response",
+    });
+  });
+
+  it("marks invalid JSON content as invalid-response", async () => {
+    stubJsonResponse({ choices: [{ message: { content: "not json" } }] });
+
+    const provider = buildAIProvider(config, false);
+
+    await expect(
+      provider.generateReply({ text: "Текст", systemPrompt: "system", maxOutputTokens: 100 }),
+    ).rejects.toMatchObject({ kind: "invalid-response" });
+  });
+
+  it("rejects a response body above the size cap without leaking it", async () => {
+    const oversized = "x".repeat(MAX_AI_RESPONSE_BODY_BYTES + 1);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(oversized, { status: 200 })));
+
+    const provider = buildAIProvider(config, false);
+
+    await expect(
+      provider.analyze({ text: "Текст", systemPrompt: "system", maxOutputTokens: 100 }),
+    ).rejects.toMatchObject({ message: "AI provider response body too large" });
+  });
+
+  it("rejects early when content-length exceeds the size cap", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const response = {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-length": String(MAX_AI_RESPONSE_BODY_BYTES + 1) }),
+      body: { cancel },
+      arrayBuffer: vi.fn(),
+    } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    const provider = buildAIProvider(config, false);
+
+    await expect(
+      provider.analyze({ text: "Текст", systemPrompt: "system", maxOutputTokens: 100 }),
+    ).rejects.toMatchObject({ message: "AI provider response body too large" });
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("rejects an oversized streamed body without content-length and cancels the reader", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_AI_RESPONSE_BODY_BYTES + 1));
+      },
+      cancel,
+    });
+    const response = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: stream,
+      arrayBuffer: vi.fn(),
+    } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    const provider = buildAIProvider(config, false);
+
+    await expect(
+      provider.analyze({ text: "Текст", systemPrompt: "system", maxOutputTokens: 100 }),
+    ).rejects.toMatchObject({ message: "AI provider response body too large" });
+    expect(cancel).toHaveBeenCalled();
+    expect(response.arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("parses a normal streamed body without allocating it through arrayBuffer", async () => {
+    const encoded = new TextEncoder().encode(
+      JSON.stringify({ choices: [{ message: { content: '{"draftReply":"ok"}' } }] }),
+    );
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoded);
+        controller.close();
+      },
+    });
+    const response = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: stream,
+      arrayBuffer: vi.fn(() => {
+        throw new Error("arrayBuffer must not be used for a streamed body");
+      }),
+    } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    const provider = buildAIProvider(config, false);
+    const result = await provider.generateReply({
+      text: "Текст",
+      systemPrompt: "system",
+      maxOutputTokens: 100,
+    });
+
+    expect(result.result.draftReply).toBe("ok");
+    expect(response.arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("keeps the timeout armed for a hanging streamed body", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start() {
+        // Never enqueue or close: the read must be interrupted by the timeout.
+      },
+    });
+    const response = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: stream,
+      arrayBuffer: vi.fn(),
+    } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+
+    const provider = buildAIProvider({ ...config, timeoutMs: 20 }, false);
+
+    await expect(
+      provider.analyze({ text: "Текст", systemPrompt: "system", maxOutputTokens: 100 }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(response.arrayBuffer).not.toHaveBeenCalled();
+  });
+
+  it("keeps the timeout armed while the response body is being read", async () => {
+    const hangingResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: () => new Promise<ArrayBuffer>(() => {}),
+    } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(hangingResponse));
+
+    const provider = buildAIProvider({ ...config, timeoutMs: 20 }, false);
+
+    await expect(
+      provider.analyze({ text: "Текст", systemPrompt: "system", maxOutputTokens: 100 }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
+describe("isMockAiEnabled / production mock guard", () => {
+  const settings = {
+    baseUrl: "https://example.test/v1",
+    apiKey: "test-key",
+    model: "test-model",
+  };
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("enables mock only in non-production environments", () => {
+    expect(
+      isMockAiEnabled({ AI_PROVIDER: "mock", ALLOW_MOCK_AI: "true", NODE_ENV: "test" }),
+    ).toBe(true);
+    expect(
+      isMockAiEnabled({ AI_PROVIDER: "mock", ALLOW_MOCK_AI: "true", NODE_ENV: "development" }),
+    ).toBe(true);
+    expect(
+      isMockAiEnabled({ AI_PROVIDER: "mock", ALLOW_MOCK_AI: "true", NODE_ENV: "production" }),
+    ).toBe(false);
+    expect(isMockAiEnabled({ AI_PROVIDER: "mock", ALLOW_MOCK_AI: "false" })).toBe(false);
+    expect(isMockAiEnabled({ AI_PROVIDER: "openai-compatible", ALLOW_MOCK_AI: "true" })).toBe(
+      false,
+    );
+    expect(isMockAiEnabled({})).toBe(false);
+  });
+
+  it("refuses to build a mock provider in production", () => {
+    vi.stubEnv("NODE_ENV", "production");
+
+    expect(() => buildAIProvider({ ...settings, timeoutMs: 1000 }, true)).toThrowError(
+      expect.objectContaining({
+        code: "AI_NOT_CONFIGURED",
+        message: "Mock AI provider is not allowed in production",
+      }),
+    );
   });
 });

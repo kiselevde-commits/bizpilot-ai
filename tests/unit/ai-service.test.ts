@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { Prisma } from "@prisma/client";
 import { AIService } from "@/services/ai.service";
-import { MockAIProvider } from "@/lib/ai/provider";
+import { AIProviderError, MockAIProvider, buildAIProvider, type AIProvider } from "@/lib/ai/provider";
 import type { SessionUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
 
@@ -435,12 +436,20 @@ describe("AIService.applyAnalysis", () => {
     expect(result.lead.leadScore).toBeNull();
   });
 
-  it("частичное обновление: только переданные поля меняются", async () => {
+  it("частичное обновление: меняются только переданные поля", async () => {
     const service = makeService();
-    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(mockLead);
+    const leadWithValues = {
+      ...mockLead,
+      summary: "Старое резюме",
+      leadScore: 42,
+      category: "web_app" as const,
+      intent: "question" as const,
+      customerType: "b2c" as const,
+    };
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(leadWithValues);
 
     const txUpdate = vi.fn().mockResolvedValue({
-      ...mockLead,
+      ...leadWithValues,
       priority: "HIGH" as const,
       updatedAt: new Date(),
     });
@@ -451,23 +460,148 @@ describe("AIService.applyAnalysis", () => {
       return callback(tx);
     });
 
-    const result = await service.applyAnalysis(
-      mockLeadId,
-      {
-        summary: null,
-        leadScore: null,
-        category: null,
-        intent: null,
-        customerType: null,
-        priority: "HIGH" as const,
-      } as never,
-      mockUser,
-    );
+    const result = await service.applyAnalysis(mockLeadId, { priority: "HIGH" }, mockUser);
 
-    expect(result.lead.priority).toBe("HIGH" as const);
-    // Переданный summary: null должен сбросить summary
+    expect(result.lead.priority).toBe("HIGH");
+    expect(result.lead.summary).toBe("Старое резюме");
+
     const updateData = txUpdate.mock.calls[0]![0].data;
-    expect(updateData.summary).toBeNull();
+    expect(updateData).toEqual({
+      summary: "Старое резюме",
+      leadScore: 42,
+      category: "web_app",
+      intent: "question",
+      customerType: "b2c",
+      priority: "HIGH",
+      updatedById: "user-1",
+    });
+
+    // Флаги логируются только для полей, реально присутствовавших во входе.
+    const metadata = txCreate.mock.calls[0]![0].data.metadata;
+    expect(metadata).toEqual({
+      summary: false,
+      leadScore: false,
+      category: false,
+      intent: false,
+      customerType: false,
+      priority: true,
+      scoreBreakdown: false,
+    });
+  });
+
+  it("summary: null очищает существующее резюме", async () => {
+    const service = makeService();
+    const leadWithSummary = { ...mockLead, summary: "Старое резюме" };
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(leadWithSummary);
+
+    const txUpdate = vi
+      .fn()
+      .mockImplementation(async (args: { data: { summary: string | null } }) => ({
+        ...leadWithSummary,
+        summary: args.data.summary,
+        updatedAt: new Date(),
+      }));
+    const txCreate = vi.fn().mockResolvedValue({});
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Prisma mock type is complex; any is acceptable for test double
+    (prisma.$transaction as any).mockImplementation(async (callback: any) => {
+      const tx = { lead: { update: txUpdate }, activityLog: { create: txCreate } };
+      return callback(tx);
+    });
+
+    const result = await service.applyAnalysis(mockLeadId, { summary: null }, mockUser);
+
+    expect(txUpdate.mock.calls[0]![0].data.summary).toBeNull();
+    expect(result.lead.summary).toBeNull();
+    expect(txCreate.mock.calls[0]![0].data.metadata.summary).toBe(true);
+  });
+
+  it("отсутствующий summary сохраняет существующее резюме", async () => {
+    const service = makeService();
+    const leadWithSummary = { ...mockLead, summary: "Старое резюме" };
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(leadWithSummary);
+
+    const txUpdate = vi.fn().mockResolvedValue({
+      ...leadWithSummary,
+      leadScore: 10,
+      updatedAt: new Date(),
+    });
+    const txCreate = vi.fn().mockResolvedValue({});
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Prisma mock type is complex; any is acceptable for test double
+    (prisma.$transaction as any).mockImplementation(async (callback: any) => {
+      const tx = { lead: { update: txUpdate }, activityLog: { create: txCreate } };
+      return callback(tx);
+    });
+
+    const result = await service.applyAnalysis(mockLeadId, { leadScore: 10 }, mockUser);
+
+    const updateData = txUpdate.mock.calls[0]![0].data;
+    expect(updateData.summary).toBe("Старое резюме");
+    expect(result.lead.summary).toBe("Старое резюме");
+    expect(updateData.leadScore).toBe(10);
+  });
+
+  it("сохраняет переданный scoreBreakdown и логирует флаг", async () => {
+    const service = makeService();
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(mockLead);
+
+    const txUpdate = vi.fn().mockResolvedValue({ ...mockLead, updatedAt: new Date() });
+    const txCreate = vi.fn().mockResolvedValue({});
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Prisma mock type is complex; any is acceptable for test double
+    (prisma.$transaction as any).mockImplementation(async (callback: any) => {
+      const tx = { lead: { update: txUpdate }, activityLog: { create: txCreate } };
+      return callback(tx);
+    });
+
+    const scoreBreakdown = { relevance: 80, urgency: 60 };
+    await service.applyAnalysis(mockLeadId, { ...applyInput, scoreBreakdown }, mockUser);
+
+    const updateData = txUpdate.mock.calls[0]![0].data;
+    expect(updateData.scoreBreakdown).toEqual(scoreBreakdown);
+    expect(txCreate.mock.calls[0]![0].data.metadata.scoreBreakdown).toBe(true);
+  });
+
+  it("отсутствующий scoreBreakdown не попадает в update data и не затирает значение", async () => {
+    const service = makeService();
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...mockLead,
+      scoreBreakdown: { relevance: 42 },
+    });
+
+    const txUpdate = vi.fn().mockResolvedValue({ ...mockLead, updatedAt: new Date() });
+    const txCreate = vi.fn().mockResolvedValue({});
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Prisma mock type is complex; any is acceptable for test double
+    (prisma.$transaction as any).mockImplementation(async (callback: any) => {
+      const tx = { lead: { update: txUpdate }, activityLog: { create: txCreate } };
+      return callback(tx);
+    });
+
+    await service.applyAnalysis(mockLeadId, { priority: "HIGH" }, mockUser);
+
+    const updateData = txUpdate.mock.calls[0]![0].data;
+    expect(updateData).not.toHaveProperty("scoreBreakdown");
+    expect(txCreate.mock.calls[0]![0].data.metadata.scoreBreakdown).toBe(false);
+  });
+
+  it("scoreBreakdown: null очищает поле через Prisma.DbNull", async () => {
+    const service = makeService();
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...mockLead,
+      scoreBreakdown: { relevance: 42 },
+    });
+
+    const txUpdate = vi.fn().mockResolvedValue({ ...mockLead, updatedAt: new Date() });
+    const txCreate = vi.fn().mockResolvedValue({});
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Prisma mock type is complex; any is acceptable for test double
+    (prisma.$transaction as any).mockImplementation(async (callback: any) => {
+      const tx = { lead: { update: txUpdate }, activityLog: { create: txCreate } };
+      return callback(tx);
+    });
+
+    await service.applyAnalysis(mockLeadId, { scoreBreakdown: null }, mockUser);
+
+    const updateData = txUpdate.mock.calls[0]![0].data;
+    expect(updateData.scoreBreakdown).toBe(Prisma.DbNull);
+    expect(txCreate.mock.calls[0]![0].data.metadata.scoreBreakdown).toBe(true);
   });
 });
 
@@ -482,7 +616,13 @@ describe("AIService.getHistory", () => {
         provider: "mock" as const,
         model: "mock" as const,
         status: "SUCCESS" as const,
-        resultJson: { summary: "s" },
+        // Old rows may still carry a full result; Prisma mocks ignore `select`,
+        // so this proves the service never maps resultJson into the response.
+        resultJson: {
+          summary: "s",
+          extractedContacts: [{ name: "Ivan", email: "ivan@example.com" }],
+          draftReply: "Draft",
+        },
         promptHash: "hash1",
         tokensInput: 10,
         tokensOutput: 20,
@@ -499,6 +639,14 @@ describe("AIService.getHistory", () => {
 
     expect(result.items).toHaveLength(1);
     expect(result.items[0]!.provider).toBe("mock" as const);
+    expect(result.items[0]!.promptHash).toBe("hash1");
+    expect(result.items[0]!.tokensInput).toBe(10);
+    expect(result.items[0]!.tokensOutput).toBe(20);
+    expect(result.items[0]!.durationMs).toBe(100);
+    expect(result.items[0]!.errorMessage).toBeNull();
+    expect(result.items[0]).not.toHaveProperty("resultJson");
+    expect(JSON.stringify(result.items[0])).not.toContain("extractedContacts");
+    expect(JSON.stringify(result.items[0])).not.toContain("draftReply");
     expect(result.pagination).toEqual({
       page: 1,
       limit: 20,
@@ -506,9 +654,9 @@ describe("AIService.getHistory", () => {
       totalPages: 1,
     });
 
-    const whereArg = (prisma.aIAnalysis.findMany as ReturnType<typeof vi.fn>).mock.calls[0]![0]
-      .where;
-    expect(whereArg.lead.workspaceId).toBe("workspace-1");
+    const findCall = (prisma.aIAnalysis.findMany as ReturnType<typeof vi.fn>).mock.calls[0]![0];
+    expect(findCall.select.resultJson).toBeUndefined();
+    expect(findCall.where.lead.workspaceId).toBe("workspace-1");
   });
 
   it("фильтрует по leadId если передан", async () => {
@@ -597,11 +745,9 @@ describe("AIService error handling (integration)", () => {
     ).rejects.toMatchObject({ code: "AI_INVALID_RESPONSE" });
   });
 
-  it("при повторной ошибке после retry — AI_PROVIDER_ERROR", async () => {
-    const analyze = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("first fail"))
-      .mockRejectedValue(new Error("second fail"));
+  it("неизвестная ошибка провайдера: одна попытка, одна FAILED-запись, AI_PROVIDER_ERROR", async () => {
+    class UnexpectedProviderFailure extends Error {}
+    const analyze = vi.fn().mockRejectedValue(new UnexpectedProviderFailure("boom"));
     const service = new AIService({
       name: "retry-fail",
       model: "retry-model",
@@ -616,14 +762,770 @@ describe("AIService error handling (integration)", () => {
       id: mockLeadId,
     });
 
+    let thrown: unknown;
+    try {
+      await service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_ERROR" },
+    });
+    // Unknown exceptions are not in the retry matrix: exactly one attempt.
+    expect(analyze).toHaveBeenCalledTimes(1);
+
+    const calls = (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0].data.status).toBe("FAILED");
+    expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_ERROR");
+  });
+});
+
+describe("AIService per-attempt history (D-010)", () => {
+  const validAnalysis = {
+    summary: "Резюме",
+    leadScore: 50,
+    category: "business_automation",
+    intent: "request",
+    priority: "MEDIUM",
+    scoreBreakdown: { relevance: 50 },
+    justification: "Обоснование",
+    factors: [],
+    recommendations: [],
+    risks: [],
+    missingInfo: [],
+  };
+
+  function createCalls() {
+    return (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mock.calls;
+  }
+
+  beforeEach(() => {
+    // Outer beforeEach only clears calls; reset implementations set by previous tests.
+    (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mockReset();
+  });
+
+  it("HTTP 500: по одной FAILED-записи на попытку, тело ответа не утекает", async () => {
+    const analyze = vi.fn().mockRejectedValue(
+      new AIProviderError("AI provider error: 500 SECRET_BODY_MARKER", { status: 500 }),
+    );
+    const service = new AIService({
+      name: "http-error",
+      model: "http-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    let thrown: unknown;
+    try {
+      await service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_HTTP_500" },
+    });
+    expect((thrown as Error).message).not.toContain("SECRET_BODY_MARKER");
+    expect(JSON.stringify((thrown as { details?: unknown }).details)).not.toContain(
+      "SECRET_BODY_MARKER",
+    );
+
+    expect(analyze).toHaveBeenCalledTimes(2);
+    const calls = createCalls();
+    expect(calls).toHaveLength(2);
+
+    for (const [arg] of calls) {
+      expect(arg.data.status).toBe("FAILED");
+      expect(arg.data.errorMessage).toBe("PROVIDER_HTTP_500");
+      expect(arg.data.resultJson).toBe(Prisma.DbNull);
+      expect(arg.data.tokensInput).toBeNull();
+      expect(arg.data.tokensOutput).toBeNull();
+      expect(typeof arg.data.durationMs).toBe("number");
+      expect(arg.data.durationMs).toBeGreaterThanOrEqual(0);
+      expect(arg.data.lead.connect.id).toBe(mockLeadId);
+    }
+
+    const persisted = calls
+      .map(([arg]) =>
+        [
+          arg.data.provider,
+          arg.data.model,
+          arg.data.promptHash,
+          arg.data.errorMessage,
+        ].join("|"),
+      )
+      .join("\n");
+    expect(persisted).not.toContain("SECRET_BODY_MARKER");
+  });
+
+  it("FAILED (AI_INVALID_RESPONSE) → SUCCESS: ровно две записи по порядку", async () => {
+    const analyze = vi
+      .fn()
+      .mockResolvedValueOnce({
+        result: { summary: "нет оценки" },
+        tokensInput: 1,
+        tokensOutput: 1,
+      })
+      .mockResolvedValueOnce({
+        result: validAnalysis,
+        tokensInput: 2,
+        tokensOutput: 2,
+      });
+    const service = new AIService({
+      name: "flaky",
+      model: "flaky-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    const result = await service.analyze(
+      { text: "Текст", leadId: mockLeadId },
+      adminUser,
+    );
+
+    expect(result.analysis.summary).toBe("Резюме");
+    expect(analyze).toHaveBeenCalledTimes(2);
+
+    const calls = createCalls();
+    expect(calls.map(([arg]) => arg.data.status)).toEqual(["FAILED", "SUCCESS"]);
+    expect(calls[0]![0].data.errorMessage).toBe("AI_INVALID_RESPONSE");
+    expect(calls[1]![0].data.errorMessage).toBeNull();
+    for (const [arg] of calls) {
+      expect(typeof arg.data.durationMs).toBe("number");
+      expect(arg.data.durationMs).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("FAILED → FAILED → SUCCESS: три независимые записи", async () => {
+    const analyze = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new AIProviderError("AI provider error: 503 SECRET_BODY_MARKER", { status: 503 }),
+      )
+      .mockResolvedValueOnce({
+        result: { draftReply: "" },
+        tokensInput: 1,
+        tokensOutput: 1,
+      })
+      .mockResolvedValueOnce({
+        result: { draftReply: "Готовый ответ" },
+        tokensInput: 2,
+        tokensOutput: 2,
+      });
+    const service = new AIService(
+      {
+        name: "flaky-3",
+        model: "flaky-3-model",
+        analyze: vi.fn(),
+        generateReply: analyze,
+      },
+      2,
+    );
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    const result = await service.generateReply(
+      { text: "Текст", leadId: mockLeadId },
+      adminUser,
+    );
+
+    expect(result.draftReply).toBe("Готовый ответ");
+    expect(analyze).toHaveBeenCalledTimes(3);
+
+    const calls = createCalls();
+    expect(calls.map(([arg]) => arg.data.status)).toEqual(["FAILED", "FAILED", "SUCCESS"]);
+    expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_HTTP_503");
+    expect(calls[1]![0].data.errorMessage).toBe("AI_INVALID_RESPONSE");
+    expect(calls[2]![0].data.errorMessage).toBeNull();
+    for (const [arg] of calls) {
+      expect(typeof arg.data.durationMs).toBe("number");
+      expect(arg.data.durationMs).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("AbortError: FAILED(AI_TIMEOUT) на каждую попытку и AI_TIMEOUT на выходе", async () => {
+    const analyze = vi.fn().mockRejectedValue(new DOMException("aborted", "AbortError"));
+    const service = new AIService({
+      name: "timeout",
+      model: "timeout-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({ code: "AI_TIMEOUT" });
+
+    expect(analyze).toHaveBeenCalledTimes(2);
+    const calls = createCalls();
+    expect(calls).toHaveLength(2);
+    for (const [arg] of calls) {
+      expect(arg.data.status).toBe("FAILED");
+      expect(arg.data.errorMessage).toBe("AI_TIMEOUT");
+      expect(typeof arg.data.durationMs).toBe("number");
+      expect(arg.data.durationMs).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it("durationMs считается от начала каждой попытки", async () => {
+    const analyze = vi
+      .fn()
+      .mockRejectedValue(new AIProviderError("AI provider error: 503", { status: 503 }));
+    const service = new AIService({
+      name: "duration",
+      model: "duration-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    // start/end каждой попытки и проверка дедлайна перед ними:
+    // deadline=1000, remaining/start=1000, конец=1012; remaining/start=5000, конец=5033.
+    const clock = [1000, 1000, 1000, 1012, 5000, 5000, 5033];
+    let tick = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => clock[tick++] ?? 5033);
+
     await expect(
       service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
     ).rejects.toMatchObject({ code: "AI_PROVIDER_ERROR" });
 
-    // RETRY_COUNT = 1, значит 2 попытки всего
-    expect(analyze).toHaveBeenCalledTimes(2);
+    expect(tick).toBe(7);
+    expect(createCalls().map(([arg]) => arg.data.durationMs)).toEqual([12, 33]);
+  });
+
+  it("ошибка записи FAILED не маскирует ошибку провайдера и не логирует тело", async () => {
+    const analyze = vi
+      .fn()
+      .mockRejectedValue(new AIProviderError("AI provider error: 500 SECRET_BODY_MARKER", { status: 500 }));
+    const service = new AIService({
+      name: "http-error-db-down",
+      model: "http-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+    (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("database rejected SECRET_BODY_MARKER"),
+    );
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_HTTP_500" },
+    });
+
+    expect(consoleError).toHaveBeenCalled();
+    const logged = consoleError.mock.calls
+      .map((args) => args.map((value) => String(value)).join(" "))
+      .join("\n");
+    expect(logged).not.toContain("SECRET_BODY_MARKER");
+    expect(logged).not.toContain("Текст");
+  });
+
+  it("ошибка записи SUCCESS распространяется как есть: без FAILED-записи и без повторного вызова провайдера", async () => {
+    const analyze = vi.fn().mockResolvedValue({
+      result: validAnalysis,
+      tokensInput: 1,
+      tokensOutput: 1,
+    });
+    const service = new AIService({
+      name: "success-save-failure",
+      model: "success-save-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    const dbError = new Error("database down");
+    (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mockRejectedValue(dbError);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let thrown: unknown;
+    try {
+      await service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    // Ошибка не подменяется на AppError: handleApiError вернёт 500 без деталей.
+    expect(thrown).toBe(dbError);
+    expect(thrown).not.toBeInstanceOf(AppError);
+    expect(analyze).toHaveBeenCalledTimes(1);
+
+    const calls = createCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0].data.status).toBe("SUCCESS");
+    expect(calls.some(([arg]) => arg.data.status === "FAILED")).toBe(false);
+  });
+
+  it("generateReply: ошибка записи SUCCESS — один вызов провайдера и ноль FAILED-записей", async () => {
+    const generateReply = vi.fn().mockResolvedValue({
+      result: { draftReply: "Готовый ответ" },
+      tokensInput: 1,
+      tokensOutput: 1,
+    });
+    const service = new AIService({
+      name: "reply-success-save-failure",
+      model: "reply-save-model",
+      analyze: vi.fn(),
+      generateReply,
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    const dbError = new Error("database down");
+    (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mockRejectedValue(dbError);
+
+    let thrown: unknown;
+    try {
+      await service.generateReply({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(dbError);
+    expect(thrown).not.toBeInstanceOf(AppError);
+    expect(generateReply).toHaveBeenCalledTimes(1);
+
+    const calls = createCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0].data.status).toBe("SUCCESS");
+  });
+
+  it("ошибки до цикла (validation / AI_NOT_CONFIGURED / NOT_FOUND) не создают записей", async () => {
+    const noProvider = new AIService();
+
+    await expect(
+      noProvider.analyze({ text: "", leadId: mockLeadId }, mockUser),
+    ).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+    await expect(
+      noProvider.analyze({ text: "Текст", leadId: mockLeadId }, mockUser),
+    ).rejects.toMatchObject({ code: "AI_NOT_CONFIGURED" });
+
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    await expect(
+      noProvider.generateReply({ text: "Текст", leadId: "missing-lead" }, mockUser),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    expect(prisma.aIAnalysis.create).not.toHaveBeenCalled();
+  });
+
+  it("AppError из provider.analyze: одна FAILED-запись PROVIDER_ERROR и исходная ошибка пробрасывается", async () => {
+    const providerError = new AppError("AI_NOT_CONFIGURED", "provider failed internally");
+    const analyze = vi.fn().mockRejectedValue(providerError);
+    const service = new AIService({
+      name: "app-error",
+      model: "app-error-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    let thrown: unknown;
+    try {
+      await service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    // The original AppError still propagates unchanged.
+    expect(thrown).toBe(providerError);
+    expect(thrown).toMatchObject({ code: "AI_NOT_CONFIGURED" });
+    expect(analyze).toHaveBeenCalledTimes(1);
+
+    const calls = createCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0].data.status).toBe("FAILED");
+    expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_ERROR");
+  });
+
+  it("AppError из provider.generateReply: одна FAILED-запись PROVIDER_ERROR и исходная ошибка пробрасывается", async () => {
+    const providerError = new AppError("AI_NOT_CONFIGURED", "provider failed internally");
+    const generateReply = vi.fn().mockRejectedValue(providerError);
+    const service = new AIService({
+      name: "reply-app-error",
+      model: "reply-app-error-model",
+      analyze: vi.fn(),
+      generateReply,
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    let thrown: unknown;
+    try {
+      await service.generateReply({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(providerError);
+    expect(thrown).toMatchObject({ code: "AI_NOT_CONFIGURED" });
+    expect(generateReply).toHaveBeenCalledTimes(1);
+
+    const calls = createCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0].data.status).toBe("FAILED");
+    expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_ERROR");
   });
 });
+
+describe("AIService retry policy (G.8.4)", () => {
+  const validAnalysis = {
+    summary: "Резюме",
+    leadScore: 50,
+    category: "business_automation",
+    intent: "request",
+    priority: "MEDIUM",
+    scoreBreakdown: { relevance: 50 },
+    justification: "Обоснование",
+    factors: [],
+    recommendations: [],
+    risks: [],
+    missingInfo: [],
+  };
+
+  function createCalls() {
+    return (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mock.calls;
+  }
+
+  function buildService(analyze: AIProvider["analyze"]) {
+    return new AIService({
+      name: "retry-policy",
+      model: "retry-model",
+      analyze,
+      generateReply: vi.fn(),
+    });
+  }
+
+  beforeEach(() => {
+    (prisma.aIAnalysis.create as ReturnType<typeof vi.fn>).mockReset();
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+  });
+
+  it("401: одна попытка, одна FAILED-запись, AI_PROVIDER_ERROR", async () => {
+    const analyze = vi
+      .fn()
+      .mockRejectedValue(new AIProviderError("AI provider error: HTTP 401", { status: 401 }));
+    const service = buildService(analyze);
+
+    let thrown: unknown;
+    try {
+      await service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_HTTP_401" },
+    });
+    expect(analyze).toHaveBeenCalledTimes(1);
+
+    const calls = createCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0].data.status).toBe("FAILED");
+    expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_HTTP_401");
+  });
+
+  it("429: две попытки", async () => {
+    const analyze = vi
+      .fn()
+      .mockRejectedValue(new AIProviderError("AI provider error: HTTP 429", { status: 429 }));
+    const service = buildService(analyze);
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({ code: "AI_PROVIDER_ERROR" });
+
+    expect(analyze).toHaveBeenCalledTimes(2);
+    expect(createCalls()).toHaveLength(2);
+  });
+
+  it("сетевая TypeError: две попытки, PROVIDER_NETWORK", async () => {
+    const analyze = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    const service = buildService(analyze);
+
+    let thrown: unknown;
+    try {
+      await service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_NETWORK" },
+    });
+    expect(analyze).toHaveBeenCalledTimes(2);
+  });
+
+  it("invalid-response: два вызова и итоговый AI_INVALID_RESPONSE", async () => {
+    const analyze = vi
+      .fn()
+      .mockRejectedValue(
+        new AIProviderError("AI provider returned invalid JSON", { kind: "invalid-response" }),
+      );
+    const service = buildService(analyze);
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({
+      code: "AI_INVALID_RESPONSE",
+      details: { cause: "AI_INVALID_RESPONSE" },
+    });
+
+    expect(analyze).toHaveBeenCalledTimes(2);
+    const calls = createCalls();
+    expect(calls).toHaveLength(2);
+    for (const [arg] of calls) {
+      expect(arg.data.status).toBe("FAILED");
+      expect(arg.data.errorMessage).toBe("AI_INVALID_RESPONSE");
+    }
+  });
+
+  it("слишком большое тело ответа: одна попытка, AI_PROVIDER_ERROR", async () => {
+    const analyze = vi
+      .fn()
+      .mockRejectedValue(new AIProviderError("AI provider response body too large"));
+    const service = buildService(analyze);
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_ERROR" },
+    });
+
+    expect(analyze).toHaveBeenCalledTimes(1);
+    expect(createCalls()).toHaveLength(1);
+  });
+
+  it("AbortError одной попытки: в истории AI_TIMEOUT, а не PROVIDER_ERROR", async () => {
+    const analyze = vi.fn().mockRejectedValue(new DOMException("aborted", "AbortError"));
+    const service = buildService(analyze);
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({ code: "AI_TIMEOUT" });
+
+    // Таймаут попытки сохраняет своё правило повтора: две попытки в рамках
+    // общего дедлайна, и каждая запись истории несёт честный код AI_TIMEOUT.
+    expect(analyze).toHaveBeenCalledTimes(2);
+    const calls = createCalls();
+    expect(calls).toHaveLength(2);
+    for (const [arg] of calls) {
+      expect(arg.data.status).toBe("FAILED");
+      expect(arg.data.errorMessage).toBe("AI_TIMEOUT");
+    }
+  });
+
+  it("generateReply AbortError одной попытки: в истории AI_TIMEOUT", async () => {
+    const generateReply = vi.fn().mockRejectedValue(new DOMException("aborted", "AbortError"));
+    const service = new AIService({
+      name: "reply-timeout",
+      model: "reply-timeout-model",
+      analyze: vi.fn(),
+      generateReply,
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    await expect(
+      service.generateReply({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({ code: "AI_TIMEOUT" });
+
+    expect(generateReply).toHaveBeenCalledTimes(2);
+    const calls = createCalls();
+    expect(calls).toHaveLength(2);
+    for (const [arg] of calls) {
+      expect(arg.data.status).toBe("FAILED");
+      expect(arg.data.errorMessage).toBe("AI_TIMEOUT");
+    }
+  });
+
+  it("сетевая TypeError: каждая попытка в истории помечена PROVIDER_NETWORK", async () => {
+    const analyze = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    const service = buildService(analyze);
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_NETWORK" },
+    });
+
+    expect(analyze).toHaveBeenCalledTimes(2);
+    const calls = createCalls();
+    expect(calls).toHaveLength(2);
+    for (const [arg] of calls) {
+      expect(arg.data.status).toBe("FAILED");
+      expect(arg.data.errorMessage).toBe("PROVIDER_NETWORK");
+    }
+  });
+
+  it("generateReply TypeError: в истории PROVIDER_NETWORK, на клиент AI_PROVIDER_ERROR", async () => {
+    const generateReply = vi.fn().mockRejectedValue(new TypeError("fetch failed"));
+    const service = new AIService({
+      name: "reply-network",
+      model: "reply-network-model",
+      analyze: vi.fn(),
+      generateReply,
+    });
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
+
+    await expect(
+      service.generateReply({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({
+      code: "AI_PROVIDER_ERROR",
+      details: { cause: "PROVIDER_NETWORK" },
+    });
+
+    const calls = createCalls();
+    expect(calls).toHaveLength(2);
+    for (const [arg] of calls) {
+      expect(arg.data.errorMessage).toBe("PROVIDER_NETWORK");
+    }
+  });
+
+  it("TypeError после получения заголовков (чтение тела): PROVIDER_NETWORK в истории", async () => {
+    // fetch резолвится заголовками, но чтение тела падает сетевой ошибкой —
+    // ровно тот случай, когда TypeError бросается уже после ответа.
+    const brokenResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: () => Promise.reject(new TypeError("terminated")),
+    } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(brokenResponse));
+
+    try {
+      const provider = buildAIProvider(
+        {
+          baseUrl: "https://example.test/v1",
+          apiKey: "test-key",
+          model: "test-model",
+          timeoutMs: 1000,
+        },
+        false,
+      );
+      const service = new AIService(provider, 1, 1000);
+
+      await expect(
+        service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+      ).rejects.toMatchObject({
+        code: "AI_PROVIDER_ERROR",
+        details: { cause: "PROVIDER_NETWORK" },
+      });
+
+      const calls = createCalls();
+      expect(calls.length).toBeGreaterThan(0);
+      for (const [arg] of calls) {
+        expect(arg.data.status).toBe("FAILED");
+        expect(arg.data.errorMessage).toBe("PROVIDER_NETWORK");
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("исчерпанный дедлайн пропускает повтор без FAILED-записи", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    const analyze = vi.fn().mockImplementation(async () => {
+      // Первая попытка «зависает» до конца общего бюджета (60_000 * 2).
+      now += 120_000;
+      throw new DOMException("aborted", "AbortError");
+    });
+
+    const service = new AIService(
+      {
+        name: "deadline",
+        model: "deadline-model",
+        analyze,
+        generateReply: vi.fn(),
+      },
+      1,
+      60_000,
+    );
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).rejects.toMatchObject({ code: "AI_TIMEOUT" });
+
+    expect(analyze).toHaveBeenCalledTimes(1);
+    const calls = createCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]![0].data.status).toBe("FAILED");
+    expect(calls[0]![0].data.errorMessage).toBe("AI_TIMEOUT");
+  });
+
+  it("передаёт провайдеру текст ровно с одной парой маркеров", async () => {
+    const analyze = vi.fn().mockResolvedValue({
+      result: validAnalysis,
+      tokensInput: 1,
+      tokensOutput: 1,
+    });
+    const service = buildService(analyze);
+
+    await service.analyze({ text: "Обычный текст заявки", leadId: mockLeadId }, adminUser);
+
+    expect(analyze).toHaveBeenCalledTimes(1);
+    const input = analyze.mock.calls[0]![0] as { text: string };
+    expect(input.text.match(/<<<USER_INPUT>>>/g)).toHaveLength(1);
+    expect(input.text.match(/<<<END_USER_INPUT>>>/g)).toHaveLength(1);
+    expect(input.text).toContain("Обычный текст заявки");
+  });
+
+  it("зависшее чтение тела ответа превращается в AI_TIMEOUT", async () => {
+    const hangingResponse = {
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: () => new Promise<ArrayBuffer>(() => {}),
+    } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(hangingResponse));
+
+    const provider = buildAIProvider(
+      {
+        baseUrl: "https://example.test/v1",
+        apiKey: "test-key",
+        model: "test-model",
+        timeoutMs: 2000,
+      },
+      false,
+    );
+    const service = new AIService(provider, 0, 2000);
+
+    vi.useFakeTimers();
+
+    try {
+      const pending = service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+      const assertion = expect(pending).rejects.toMatchObject({ code: "AI_TIMEOUT" });
+
+      await vi.advanceTimersByTimeAsync(2000);
+      await assertion;
+
+      const calls = createCalls();
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![0].data.status).toBe("FAILED");
+      expect(calls[0]![0].data.errorMessage).toBe("AI_TIMEOUT");
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("AIService without AI provider", () => {
   const lead = {
     id: mockLeadId,

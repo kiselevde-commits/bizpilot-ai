@@ -162,6 +162,7 @@ export function AnalysisResult({
           category: analysis.category,
           intent: analysis.intent,
           priority: analysis.priority,
+          scoreBreakdown: analysis.scoreBreakdown,
         }),
       });
 

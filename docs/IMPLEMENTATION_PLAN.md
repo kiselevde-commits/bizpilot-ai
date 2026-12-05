@@ -322,7 +322,7 @@ integration/API/UI-проверки проведены. Docker Desktop/WSL2 по
 | Lengths                               | summary ≤300, draft ≤800                                                                   | PASS (Zod .max())                                         |
 | No invention                          | null/[] при отсутствии; проверка на фикстурах                                              | PASS (MockAIProvider валидируется)                        |
 | Apply                                 | одна транзакция; поля 24.5 + ActivityLog; повтор идемпотентен                              | PASS (тест applyAnalysis)                                 |
-| History                               | provider/model/status/resultJson/tokens/duration/promptHash/error; без raw prompt/response | PASS (тест getHistory)                                    |
+| History                               | provider/model/status/tokens/duration/promptHash/error; без resultJson, raw prompt/response   | PASS (тест getHistory)                                    |
 | Secret leak                           | AI_API_KEY отсутствует в клиентском bundle/логах                                           | готово (серверный fetch, server-only)                     |
 | No auto action                        | нет кнопки отправки клиенту; только copy/mailto                                            | prepareReply не сохраняет в БД                            |
 | Mock guard                            | mock запрещён в production без ALLOW_MOCK_AI                                               | проверено в провайдере                                    |

@@ -140,10 +140,15 @@ RETURNING`; `FAILED` переотправляется только ручным 
 | CRUD                     |  100 / мин | user id |
 | Automation events/status |  100 / мин | user id |
 | Automation retry         |   30 / мин | user id |
+| Apply analysis           |   30 / мин | user id |
 | n8n webhook              | 1000 / мин | IP      |
 
 - In-memory Map + TTL; сбрасывается при рестарте; один процесс.
 - `429` + `Retry-After`.
+- `POST /api/leads/:id/apply-analysis` — отдельный bucket
+  `ai:apply:user:<userId>`, 30 запросов за 60 секунд на пользователя;
+  проверяется после auth и origin, до чтения body; квоту AI (10/час) не
+  расходует; счётчики in-memory, per-process.
 - Body limits: 256 KB для Leads/AI, 64 KB для остальных и webhook; проверяется
   `Content-Length` и фактическое число байт; `413`.
 - IP из `x-forwarded-for`/`x-real-ip`; безопасно только за доверенным proxy.

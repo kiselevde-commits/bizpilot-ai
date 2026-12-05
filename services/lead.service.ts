@@ -175,7 +175,6 @@ export async function getLead(user: SessionUser, id: string): Promise<Lead | nul
           status: true,
           provider: true,
           model: true,
-          resultJson: true,
           errorMessage: true,
           createdAt: true,
         },

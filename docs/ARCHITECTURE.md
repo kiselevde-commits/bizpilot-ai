@@ -214,11 +214,12 @@ Radix-примитивы shadcn/ui (точные версии):
 1. Пользователь нажимает «Анализировать» на заявке.
 2. `POST /api/leads/:id/analyze` (или `POST /api/ai/analyze-lead`) проверяет auth/role/workspace, AI rate limit.
 3. Service строит prompt и считает `promptHash`; Lead не изменяется.
-4. Adapter вызывает OpenAI-compatible endpoint с AbortController (общий бюджет 60 с).
-5. Ответ парсится и валидируется Zod; при невалидном JSON — один retry.
-6. Каждая попытка пишется в `AIAnalysis` (SUCCESS/FAILED), без raw prompt/response.
-7. Бизнес-поля Lead, включая `status`, не меняются; UI показывает локальное состояние загрузки.
-8. UI показывает результат и кнопку «Применить результат».
+4. Adapter вызывает OpenAI-compatible endpoint с per-attempt AbortController: таймаут действует до полного чтения тела ответа, тело ограничено 256 KiB.
+5. Ответ парсится и валидируется Zod; retry только для 429/5xx, сетевых ошибок и invalid/truncated JSON; общий дедлайн — `timeout × (retry + 1)`, пропущенная по дедлайну попытка не создаёт FAILED-запись.
+6. Каждая фактическая попытка пишется в `AIAnalysis` (SUCCESS/FAILED), без raw prompt/response.
+7. Mock-провайдер запрещён в production (`NODE_ENV=production`) независимо от `ALLOW_MOCK_AI`.
+8. Бизнес-поля Lead, включая `status`, не меняются; UI показывает локальное состояние загрузки.
+9. UI показывает результат и кнопку «Применить результат».
 
 ### 5.4. Применение AI-результата
 
@@ -356,7 +357,7 @@ Radix-примитивы shadcn/ui (точные версии):
 | customerType              | CustomerType?               | заполняется только вручную через apply/API; AI его не возвращает (решение 2026-12-05) |
 | summary                   | String?                     | max 300                                |
 | leadScore                 | Int?                        | 0–100                                  |
-| scoreBreakdown            | Json?                       | 5 целых 0–100                          |
+| scoreBreakdown            | Json?                       | ≤10 ключей (≤100 символов), целые 0–100 |
 | contactId                 | String?                     | FK Contact, onDelete Restrict          |
 | assignedToId              | String?                     | FK User, onDelete SetNull              |
 | workspaceId               | String                      | FK Workspace                           |

@@ -15,13 +15,13 @@ Next.js 15.5.29 (App Router), React 19.1.10, TypeScript 5.9.3 strict, Prisma 6.1
 Правила: workspace-scope из серверной сессии; Zod на границах; единый API envelope; роль/пользователь перечитываются из БД; DB-триггеры commercial_core_workspace_guards (tenant guards, fail-closed preflight); деньги — Decimal/BigInt, HALF_UP.
 
 ## Состояние модулей (2026-12-05)
-- Реализовано и проверено: auth, leads/contacts/tasks/companies CRUD, proposals lifecycle (row-lock+OCC), orders, payments/refunds, finance, dashboard (KPI/воронка/14-день UTC), automation (outbox/HMAC/retry/webhook), AI (analyze/generate-reply/apply-analysis, mock+openai-compatible).
-- Частично: Settings (read-only профиль; нет управления workspace/участниками), AI история FAILED + scoreBreakdown при apply не реализованы (docs завышают), customerType недостижим из UI.
+- Реализовано и проверено: auth, leads/contacts/tasks/companies CRUD, proposals lifecycle (row-lock+OCC), orders, payments/refunds, finance, dashboard (KPI/воронка/14-день UTC), automation (outbox/HMAC/retry/webhook), AI (analyze/generate-reply/apply-analysis, mock+openai-compatible; P1-A: null-семантика apply исправлена, rate limit 30/мин, per-attempt история, scoreBreakdown end-to-end, provider hardening, metadata-only history/lead detail).
+- Частично: Settings (read-only профиль; нет управления workspace/участниками), customerType недостижим из UI.
 - BLOCKED (нет окружения): n8n/Telegram runtime, Docker Compose.
 - Не реализовано: multi-workspace (single-tenant), регистрация/сброс пароля.
 
-## Тесты (факт 2026-12-05)
-unit 47 файлов/731 тест PASS; integration 17/158 — флак ~33% (P1001 при 17 воркерах на Windows, сервер здоров; план стабилизации согласован); build:test PASS (61 маршрут); E2E 20 тестов (ручной workflow), http-live 26 (вне CI). Пропусков/TODO в тестах 0. Тестовый кластер: .pg-test, 127.0.0.1:54329/bizpilot_test, guard fail-closed.
+## Тесты (факт после P1-A, 2026-12-05)
+unit 50 файлов/830 тестов PASS; integration 18 файлов/171 тест PASS (test:integration:stable — PASS (stable), retry не понадобился; флак P1001 управляется D-009.1); build:test PASS (61 маршрут); mock-AI E2E 22/22 PASS на изолированной тестовой БД; http-live 26 (вне merge-gate, CI job с артефактами). Пропусков/TODO в тестах 0. Тестовый кластер: .pg-test, 127.0.0.1:54329/bizpilot_test, guard fail-closed.
 
 ## Незавершённый WIP (6 незакоммиченных файлов, не терять!)
 services/lead.service.ts, lib/automation/lead-event.ts, lib/integrations/n8n.ts, scripts/guard-test-db.mjs, tests/unit/automation-lead-event.test.ts, tests/unit/lead-task-workspace-relations.test.ts.

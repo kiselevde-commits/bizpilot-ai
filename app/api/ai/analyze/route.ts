@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth/session";
-import { buildAIProvider } from "@/lib/ai/provider";
+import { buildAIProvider, isMockAiEnabled } from "@/lib/ai/provider";
+import { parseAiTimeoutMs } from "@/lib/ai/timeout";
 import { AIService } from "@/services/ai.service";
 import { assertJsonContentType, readJsonBody } from "@/lib/api/body-limit";
 import { handleApiError } from "@/lib/api/handle-error";
@@ -42,21 +43,19 @@ export async function POST(request: NextRequest): Promise<Response> {
       );
     }
 
-    const useMock =
-      process.env.AI_PROVIDER === "mock" &&
-      process.env.ALLOW_MOCK_AI === "true";
+    const timeoutMs = parseAiTimeoutMs(process.env.AI_TIMEOUT_MS);
 
     const provider = buildAIProvider(
       {
         baseUrl: process.env.AI_BASE_URL ?? "",
         apiKey: process.env.AI_API_KEY ?? "",
         model: process.env.AI_MODEL ?? "",
-        timeoutMs: Number(process.env.AI_TIMEOUT_MS ?? 60000),
+        timeoutMs,
       },
-      useMock,
+      isMockAiEnabled(),
     );
 
-    const aiService = new AIService(provider);
+    const aiService = new AIService(provider, undefined, timeoutMs);
 
     const result = await aiService.analyze(
       { text: parsed.data.text, leadId: parsed.data.leadId },

@@ -1,9 +1,11 @@
 import "server-only";
 import { Prisma } from "@prisma/client";
+import { ZodError } from "zod";
 import { prisma } from "@/lib/database/prisma";
 import type { SessionUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
-import type { AIAnalysisResult, AIProvider } from "@/lib/ai/provider";
+import { AIProviderError, type AIAnalysisResult, type AIProvider } from "@/lib/ai/provider";
+import { DEFAULT_AI_TIMEOUT_MS } from "@/lib/ai/timeout";
 import { filterExtractedContacts } from "@/lib/ai/contacts";
 import {
   AIAnalysisResponseSchema,
@@ -25,18 +27,27 @@ const MAX_REPLY_TEXT_LENGTH = 20000;
 const MAX_OUTPUT_TOKENS = 4000;
 const RETRY_COUNT = 1;
 
+/**
+ * Minimum budget required to start another provider attempt. Attempts below
+ * this threshold would almost certainly be aborted anyway, and skipping them
+ * keeps the total deadline meaningful (D-010: skipping does not create a
+ * FAILED history row because no provider attempt happened).
+ */
+const MIN_ATTEMPT_BUDGET_MS = 1000;
+
 export type AnalyzeInput = {
   text: string;
   leadId: string;
 };
 
 export type ApplyAnalysisInput = {
-  summary: string | null;
-  leadScore: number | null;
-  category: string | null;
-  intent: string | null;
-  customerType: string | null;
-  priority: string | null;
+  summary?: string | null;
+  leadScore?: number | null;
+  category?: string | null;
+  intent?: string | null;
+  customerType?: string | null;
+  priority?: string | null;
+  scoreBreakdown?: Record<string, number> | null;
 };
 
 const LEAD_CATEGORIES = [
@@ -65,7 +76,6 @@ export type AIHistoryItem = {
   provider: string;
   model: string;
   status: string;
-  resultJson: unknown;
   promptHash: string;
   tokensInput: number | null;
   tokensOutput: number | null;
@@ -85,7 +95,11 @@ export type AIHistoryResult = {
 };
 
 export class AIService {
-  constructor(private readonly provider?: AIProvider) {}
+  constructor(
+    private readonly provider?: AIProvider,
+    private readonly retryCount: number = RETRY_COUNT,
+    private readonly timeoutMs: number = DEFAULT_AI_TIMEOUT_MS,
+  ) {}
 
   async analyze(
     input: AnalyzeInput,
@@ -125,72 +139,62 @@ export class AIService {
     const provider = this.requireProvider();
 
     let lastError: unknown = null;
+    const totalDeadlineMs = Date.now() + this.timeoutMs * (this.retryCount + 1);
 
-    for (let attempt = 0; attempt <= RETRY_COUNT; attempt++) {
+    for (let attempt = 0; attempt <= this.retryCount; attempt++) {
+      const remainingMs = totalDeadlineMs - Date.now();
+
+      if (remainingMs <= MIN_ATTEMPT_BUDGET_MS) {
+        throw new AppError("AI_TIMEOUT", "Превышен таймаут запроса к AI-провайдеру");
+      }
+
+      const attemptTimeoutMs = Math.min(this.timeoutMs, remainingMs);
       const start = Date.now();
 
-      try {
-        const providerResult = await provider.analyze({
-          text: wrapped,
-          systemPrompt,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-        });
+      let providerResult: Awaited<ReturnType<AIProvider["analyze"]>>;
 
+      try {
+        providerResult = await provider.analyze(
+          {
+            text: wrapped,
+            systemPrompt,
+            maxOutputTokens: MAX_OUTPUT_TOKENS,
+          },
+          { timeoutMs: attemptTimeoutMs },
+        );
+      } catch (error) {
         const durationMs = Date.now() - start;
 
-        let parsed: AIAnalysisResponse;
-        try {
-          parsed = AIAnalysisResponseSchema.parse(providerResult.result);
-        } catch (cause) {
-          if (attempt < RETRY_COUNT) {
-            lastError = cause;
-            continue;
-          }
-          throw new AppError("AI_INVALID_RESPONSE", "Некорректный ответ от AI-провайдера", {
-            details: { cause: cause instanceof Error ? cause.message : String(cause) },
-          });
-        }
-
-        // Hallucinated contact data must never reach the interface or storage:
-        // keep only values that are really mentioned in the source text.
-        const analysis: AIAnalysisResult = {
-          ...parsed,
-          extractedContacts: filterExtractedContacts(input.text, parsed.extractedContacts),
-        };
-
-        await this.saveAnalysis({
+        // D-010: every actual provider attempt gets a history row, including a
+        // provider that throws AppError. classifyError() stores a stable,
+        // non-sensitive code (AI_TIMEOUT / PROVIDER_NETWORK / PROVIDER_HTTP_<n>
+        // / AI_INVALID_RESPONSE / PROVIDER_ERROR) that describes the real
+        // failure, never the provider message or response body.
+        // Persisting first must not mask the original error; the failure write
+        // is best-effort and the rethrow below stays intact.
+        await this.recordFailedAttempt({
           user,
           leadId: input.leadId,
           provider: provider.name,
           model: this.getModel(),
-          status: "SUCCESS",
-          resultJson: analysis,
           promptHash,
-          tokensInput: providerResult.tokensInput ?? null,
-          tokensOutput: providerResult.tokensOutput ?? null,
           durationMs,
-          errorMessage: null,
+          errorCode: this.classifyError(error),
         });
-
-        return {
-          analysis,
-          rawResponse: parsed,
-          tokensInput: providerResult.tokensInput ?? null,
-          tokensOutput: providerResult.tokensOutput ?? null,
-          durationMs,
-          provider: provider.name,
-          model: this.getModel(),
-        };
-      } catch (error) {
-        const durationMs = Date.now() - start;
 
         if (error instanceof AppError) {
           throw error;
         }
 
+        // A per-attempt timeout keeps its own retry rule instead of going
+        // through isRetryableProviderError(): one retry is still allowed while
+        // the shared deadline has budget left (a slow provider may answer
+        // faster on the second attempt), and the loop guard above skips any
+        // attempt that would start with too little budget. The row is already
+        // persisted as AI_TIMEOUT, so the earlier code is never rewritten.
         if (error instanceof DOMException && error.name === "AbortError") {
           lastError = error;
-          if (attempt < RETRY_COUNT) {
+          if (attempt < this.retryCount) {
             continue;
           }
           throw new AppError("AI_TIMEOUT", "Превышен таймаут запроса к AI-провайдеру", {
@@ -200,18 +204,82 @@ export class AIService {
 
         lastError = error;
 
-        if (attempt < RETRY_COUNT && this.isRetryableProviderError(error)) {
+        if (attempt < this.retryCount && this.isRetryableProviderError(error)) {
           continue;
         }
 
+        if (error instanceof AIProviderError && error.kind === "invalid-response") {
+          throw new AppError("AI_INVALID_RESPONSE", "Некорректный ответ от AI-провайдера", {
+            details: { cause: this.classifyError(error) },
+          });
+        }
+
         throw new AppError("AI_PROVIDER_ERROR", "Ошибка AI-провайдера", {
-          details: { cause: error instanceof Error ? error.message : String(error) },
+          details: { cause: this.classifyError(error) },
         });
       }
+
+      const durationMs = Date.now() - start;
+
+      let parsed: AIAnalysisResponse;
+      try {
+        parsed = AIAnalysisResponseSchema.parse(providerResult.result);
+      } catch (cause) {
+        await this.recordFailedAttempt({
+          user,
+          leadId: input.leadId,
+          provider: provider.name,
+          model: this.getModel(),
+          promptHash,
+          durationMs,
+          errorCode: this.classifyError(cause),
+        });
+        if (attempt < this.retryCount) {
+          lastError = cause;
+          continue;
+        }
+        throw new AppError("AI_INVALID_RESPONSE", "Некорректный ответ от AI-провайдера", {
+          details: { cause: this.classifyError(cause) },
+        });
+      }
+
+      // Hallucinated contact data must never reach the interface or storage:
+      // keep only values that are really mentioned in the source text.
+      const analysis: AIAnalysisResult = {
+        ...parsed,
+        extractedContacts: filterExtractedContacts(input.text, parsed.extractedContacts),
+      };
+
+      // Success persistence is deliberately outside every failure/retry handler:
+      // a successfully answered attempt must never become a FAILED row (D-010),
+      // and a storage failure must not trigger another external provider call.
+      await this.saveAnalysis({
+        user,
+        leadId: input.leadId,
+        provider: provider.name,
+        model: this.getModel(),
+        status: "SUCCESS",
+        resultJson: analysis,
+        promptHash,
+        tokensInput: providerResult.tokensInput ?? null,
+        tokensOutput: providerResult.tokensOutput ?? null,
+        durationMs,
+        errorMessage: null,
+      });
+
+      return {
+        analysis,
+        rawResponse: parsed,
+        tokensInput: providerResult.tokensInput ?? null,
+        tokensOutput: providerResult.tokensOutput ?? null,
+        durationMs,
+        provider: provider.name,
+        model: this.getModel(),
+      };
     }
 
     throw new AppError("AI_PROVIDER_ERROR", "Ошибка AI-провайдера", {
-      details: { cause: lastError instanceof Error ? lastError.message : String(lastError) },
+      details: { cause: this.classifyError(lastError) },
     });
   }
 
@@ -252,64 +320,58 @@ export class AIService {
     const provider = this.requireProvider();
 
     let lastError: unknown = null;
+    const totalDeadlineMs = Date.now() + this.timeoutMs * (this.retryCount + 1);
 
-    for (let attempt = 0; attempt <= RETRY_COUNT; attempt++) {
+    for (let attempt = 0; attempt <= this.retryCount; attempt++) {
+      const remainingMs = totalDeadlineMs - Date.now();
+
+      if (remainingMs <= MIN_ATTEMPT_BUDGET_MS) {
+        throw new AppError("AI_TIMEOUT", "Превышен таймаут запроса к AI-провайдеру");
+      }
+
+      const attemptTimeoutMs = Math.min(this.timeoutMs, remainingMs);
       const start = Date.now();
 
-      try {
-        const providerResult = await provider.generateReply({
-          text: wrapped,
-          systemPrompt,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-        });
+      let providerResult: Awaited<ReturnType<AIProvider["generateReply"]>>;
 
+      try {
+        providerResult = await provider.generateReply(
+          {
+            text: wrapped,
+            systemPrompt,
+            maxOutputTokens: MAX_OUTPUT_TOKENS,
+          },
+          { timeoutMs: attemptTimeoutMs },
+        );
+      } catch (error) {
         const durationMs = Date.now() - start;
 
-        let parsed: GenerateReplyResponse;
-        try {
-          parsed = GenerateReplyResponseSchema.parse(providerResult.result);
-        } catch (cause) {
-          if (attempt < RETRY_COUNT) {
-            lastError = cause;
-            continue;
-          }
-          throw new AppError("AI_INVALID_RESPONSE", "Некорректный ответ от AI-провайдера", {
-            details: { cause: cause instanceof Error ? cause.message : String(cause) },
-          });
-        }
-
-        await this.saveAnalysis({
+        // D-010: every actual provider attempt gets a history row, including a
+        // provider that throws AppError. classifyError() stores a stable,
+        // non-sensitive code (AI_TIMEOUT / PROVIDER_NETWORK / PROVIDER_HTTP_<n>
+        // / AI_INVALID_RESPONSE / PROVIDER_ERROR) that describes the real
+        // failure, never the provider message or response body.
+        // Persisting first must not mask the original error; the failure write
+        // is best-effort and the rethrow below stays intact.
+        await this.recordFailedAttempt({
           user,
           leadId: input.leadId,
           provider: provider.name,
           model: this.getModel(),
-          status: "SUCCESS",
-          resultJson: parsed,
           promptHash,
-          tokensInput: providerResult.tokensInput ?? null,
-          tokensOutput: providerResult.tokensOutput ?? null,
           durationMs,
-          errorMessage: null,
+          errorCode: this.classifyError(error),
         });
-
-        return {
-          draftReply: parsed.draftReply,
-          tokensInput: providerResult.tokensInput ?? null,
-          tokensOutput: providerResult.tokensOutput ?? null,
-          durationMs,
-          provider: provider.name,
-          model: this.getModel(),
-        };
-      } catch (error) {
-        const durationMs = Date.now() - start;
 
         if (error instanceof AppError) {
           throw error;
         }
 
+        // Same deliberate timeout rule as analyze(): one retry while the shared
+        // deadline has budget left, and the attempt row is already AI_TIMEOUT.
         if (error instanceof DOMException && error.name === "AbortError") {
           lastError = error;
-          if (attempt < RETRY_COUNT) {
+          if (attempt < this.retryCount) {
             continue;
           }
           throw new AppError("AI_TIMEOUT", "Превышен таймаут запроса к AI-провайдеру", {
@@ -319,18 +381,74 @@ export class AIService {
 
         lastError = error;
 
-        if (attempt < RETRY_COUNT && this.isRetryableProviderError(error)) {
+        if (attempt < this.retryCount && this.isRetryableProviderError(error)) {
           continue;
         }
 
+        if (error instanceof AIProviderError && error.kind === "invalid-response") {
+          throw new AppError("AI_INVALID_RESPONSE", "Некорректный ответ от AI-провайдера", {
+            details: { cause: this.classifyError(error) },
+          });
+        }
+
         throw new AppError("AI_PROVIDER_ERROR", "Ошибка AI-провайдера", {
-          details: { cause: error instanceof Error ? error.message : String(error) },
+          details: { cause: this.classifyError(error) },
         });
       }
+
+      const durationMs = Date.now() - start;
+
+      let parsed: GenerateReplyResponse;
+      try {
+        parsed = GenerateReplyResponseSchema.parse(providerResult.result);
+      } catch (cause) {
+        await this.recordFailedAttempt({
+          user,
+          leadId: input.leadId,
+          provider: provider.name,
+          model: this.getModel(),
+          promptHash,
+          durationMs,
+          errorCode: this.classifyError(cause),
+        });
+        if (attempt < this.retryCount) {
+          lastError = cause;
+          continue;
+        }
+        throw new AppError("AI_INVALID_RESPONSE", "Некорректный ответ от AI-провайдера", {
+          details: { cause: this.classifyError(cause) },
+        });
+      }
+
+      // Success persistence is deliberately outside every failure/retry handler:
+      // a successfully answered attempt must never become a FAILED row (D-010),
+      // and a storage failure must not trigger another external provider call.
+      await this.saveAnalysis({
+        user,
+        leadId: input.leadId,
+        provider: provider.name,
+        model: this.getModel(),
+        status: "SUCCESS",
+        resultJson: parsed,
+        promptHash,
+        tokensInput: providerResult.tokensInput ?? null,
+        tokensOutput: providerResult.tokensOutput ?? null,
+        durationMs,
+        errorMessage: null,
+      });
+
+      return {
+        draftReply: parsed.draftReply,
+        tokensInput: providerResult.tokensInput ?? null,
+        tokensOutput: providerResult.tokensOutput ?? null,
+        durationMs,
+        provider: provider.name,
+        model: this.getModel(),
+      };
     }
 
     throw new AppError("AI_PROVIDER_ERROR", "Ошибка AI-провайдера", {
-      details: { cause: lastError instanceof Error ? lastError.message : String(lastError) },
+      details: { cause: this.classifyError(lastError) },
     });
   }
 
@@ -410,6 +528,14 @@ export class AIService {
           customerType,
           priority: priority as NonNullable<typeof lead.priority>,
           updatedById: user.id,
+          ...(input.scoreBreakdown !== undefined
+            ? {
+                scoreBreakdown:
+                  input.scoreBreakdown === null
+                    ? Prisma.DbNull
+                    : (input.scoreBreakdown as Prisma.InputJsonValue),
+              }
+            : {}),
         },
       });
 
@@ -427,6 +553,7 @@ export class AIService {
             intent: input.intent !== undefined,
             customerType: input.customerType !== undefined,
             priority: input.priority !== undefined,
+            scoreBreakdown: input.scoreBreakdown !== undefined,
           },
         },
       });
@@ -548,7 +675,6 @@ export class AIService {
           provider: true,
           model: true,
           status: true,
-          resultJson: true,
           promptHash: true,
           tokensInput: true,
           tokensOutput: true,
@@ -570,7 +696,6 @@ export class AIService {
         provider: string;
         model: string;
         status: string;
-        resultJson: unknown;
         promptHash: string;
         tokensInput: number | null;
         tokensOutput: number | null;
@@ -583,7 +708,6 @@ export class AIService {
         provider: row.provider,
         model: row.model,
         status: row.status,
-        resultJson: row.resultJson,
         promptHash: row.promptHash,
         tokensInput: row.tokensInput,
         tokensOutput: row.tokensOutput,
@@ -620,7 +744,106 @@ export class AIService {
     if (error instanceof AppError) {
       return false;
     }
-    return true;
+
+    if (error instanceof AIProviderError) {
+      // Invalid/truncated provider payloads are transient: retry them.
+      if (error.kind === "invalid-response") {
+        return true;
+      }
+
+      // Timeouts, rate limits and server errors are transient.
+      if (typeof error.status === "number") {
+        return error.status === 429 || error.status >= 500;
+      }
+
+      // Provider error without status (e.g. body too large) is not transient.
+      return false;
+    }
+
+    if (error instanceof TypeError) {
+      return true;
+    }
+
+    // Any other exception is a programming/unexpected failure, not a transient
+    // provider condition. The retry matrix is exhaustive: retrying it would
+    // duplicate non-idempotent work without any chance of recovery.
+    return false;
+  }
+
+  /**
+   * Maps any provider/parse failure to a stable, non-sensitive code.
+   *
+   * The result is safe to persist in `errorMessage` and to return to the client
+   * as `AppError.details`: it never contains the provider response body, prompt
+   * text, or original error message.
+   */
+  private classifyError(error: unknown): string {
+    if (error instanceof AIProviderError) {
+      if (error.kind === "invalid-response") {
+        return "AI_INVALID_RESPONSE";
+      }
+
+      return typeof error.status === "number"
+        ? `PROVIDER_HTTP_${error.status}`
+        : "PROVIDER_ERROR";
+    }
+
+    // A per-attempt timeout aborts `fetch`/the body read, so the provider
+    // surfaces it as a DOM AbortError. It must be recorded as AI_TIMEOUT rather
+    // than degraded into a generic provider failure (D-010: the history code
+    // has to describe what actually happened).
+    if (error instanceof DOMException && error.name === "AbortError") {
+      return "AI_TIMEOUT";
+    }
+
+    // `fetch` rejects network failures (DNS, refused connection, TLS) with a
+    // TypeError. Keep that distinct from unknown provider errors; it may also
+    // arrive while the response body is being read, i.e. after headers.
+    if (error instanceof TypeError) {
+      return "PROVIDER_NETWORK";
+    }
+
+    if (error instanceof ZodError) {
+      return "AI_INVALID_RESPONSE";
+    }
+
+    return "PROVIDER_ERROR";
+  }
+
+  /**
+   * Persists one FAILED history row for an actual provider attempt.
+   *
+   * A history write must never mask the provider error that is being handled,
+   * so failures are swallowed and logged with a non-sensitive code only.
+   */
+  private async recordFailedAttempt(input: {
+    user: SessionUser;
+    leadId: string;
+    provider: string;
+    model: string;
+    promptHash: string;
+    durationMs: number;
+    errorCode: string;
+  }): Promise<void> {
+    try {
+      await this.saveAnalysis({
+        user: input.user,
+        leadId: input.leadId,
+        provider: input.provider,
+        model: input.model,
+        status: "FAILED",
+        resultJson: null,
+        promptHash: input.promptHash,
+        tokensInput: null,
+        tokensOutput: null,
+        durationMs: input.durationMs,
+        errorMessage: input.errorCode,
+      });
+    } catch (error) {
+      console.error("Failed to persist AI analysis failure", {
+        code: error instanceof Error ? error.name : "UnknownError",
+      });
+    }
   }
 
   private async saveAnalysis(input: {
@@ -644,7 +867,10 @@ export class AIService {
         provider: input.provider,
         model: input.model,
         status: input.status,
-        resultJson: input.resultJson as unknown as Prisma.InputJsonValue,
+        resultJson:
+          input.resultJson === null
+            ? Prisma.DbNull
+            : (input.resultJson as Prisma.InputJsonValue),
         promptHash: input.promptHash,
         tokensInput: input.tokensInput,
         tokensOutput: input.tokensOutput,

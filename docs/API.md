@@ -102,12 +102,18 @@ Allow-list:
 | CRUD                     |  100 / мин | user id |
 | Automation events/status |  100 / мин | user id |
 | Automation retry         |   30 / мин | user id |
+| Apply analysis           |   30 / мин | user id |
 | n8n webhook              | 1000 / мин | IP      |
 
 Ответ `429 RATE_LIMITED` содержит `Retry-After`. Create/update Company и
 Proposal (`POST /api/companies`, `PATCH /api/companies/:id`,
 `POST /api/proposals`, `PATCH /api/proposals/:id`) используют группу CRUD:
 100 запросов/мин на пользователя.
+
+`POST /api/leads/:id/apply-analysis` использует отдельный bucket
+`ai:apply:user:<userId>`: 30 запросов за 60 секунд на пользователя. Лимит
+проверяется после аутентификации и origin, но до чтения body, и не расходует
+квоту группы AI (10/час). Счётчики — in-memory, per-process.
 
 ## 2. Аутентификация Auth.js
 
@@ -421,9 +427,14 @@ nullable), оставшиеся после серверной проверки `
   "category": "business_automation",
   "intent": "request",
   "customerType": "b2b", // только вручную; AI-анализ это поле не возвращает
-  "priority": "HIGH"
+  "priority": "HIGH",
+  "scoreBreakdown": { "relevance": 80, "urgency": 60 }
 }
 ```
+
+`scoreBreakdown` необязателен: не более 10 ключей, ключ ≤100 символов,
+значения — целые 0–100; явный `null` очищает разбивку, отсутствие поля
+сохраняет прежнее значение.
 
 Поле `customerType` не входит в результат AI-анализа и в UI; его можно задать
 вручную через API (или форму редактирования лида). Из AI-производных полей
@@ -449,6 +460,13 @@ AI-схемы для классификации `customerType` — отдель�
 
 `GET /api/ai/history?leadId=<uuid>&page=1&limit=20`. Workspace scope, сортировка
 `createdAt DESC`. Не возвращает raw prompt/response.
+
+Ответ содержит только метаданные попытки — `id`, `leadId`, `provider`, `model`,
+`status`, `promptHash`, `tokensInput`, `tokensOutput`, `durationMs`,
+`errorMessage`, `createdAt` — и `pagination`. Полный `resultJson` в историю не
+возвращается: извлечённые контакты, черновик ответа и остальной AI-вывод через
+этот endpoint недоступны. Это ограничение API-контракта, а не хранилища:
+завершённые анализы по-прежнему сохраняются в БД в полном виде.
 
 ## 8. Automation
 

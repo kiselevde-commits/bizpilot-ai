@@ -8,6 +8,8 @@ const MAX_LEAD_SCORE = 100;
 const MIN_LEAD_SCORE = 0;
 const MAX_CONTACT_FIELD_LENGTH = 200;
 const MAX_PHONE_LENGTH = 50;
+const MAX_SCORE_BREAKDOWN_KEYS = 10;
+const MAX_SCORE_BREAKDOWN_KEY_LENGTH = 100;
 
 /**
  * Contact data mentioned directly in the lead text.
@@ -32,7 +34,14 @@ export const AIAnalysisResponseSchema = z.object({
   category: z.enum(LEAD_CATEGORIES),
   intent: z.enum(LEAD_INTENTS),
   priority: z.enum(PRIORITIES),
-  scoreBreakdown: z.record(z.string(), z.number().int().min(0).max(MAX_LEAD_SCORE)),
+  scoreBreakdown: z
+    .record(
+      z.string().min(1).max(MAX_SCORE_BREAKDOWN_KEY_LENGTH),
+      z.number().int().min(0).max(MAX_LEAD_SCORE),
+    )
+    .refine((value) => Object.keys(value).length <= MAX_SCORE_BREAKDOWN_KEYS, {
+      message: "Слишком много факторов в разбивке оценки",
+    }),
   justification: z.string().max(1000),
   factors: z.array(z.string().max(200)).max(20),
   recommendations: z.array(z.string().max(200)).max(20),
