@@ -70,11 +70,29 @@ unit, integration, E2E, build, реальный AI smoke, secret scan). Runtime-
 HMAC-SHA256(N8N_WEBHOOK_SECRET, timestamp + "." + rawBody)
 ```
 
-Заголовки `X-BizPilot-Signature`, `X-BizPilot-Timestamp`,
-`X-BizPilot-Event-Id`. Timestamp — Unix seconds, окно ±5 минут. Секрет не
-логируется.
+Заголовки `X-BizPilot-Signature`, `X-BizPilot-Timestamp`. Timestamp — Unix
+seconds, окно ±5 минут. `eventId`, `eventType`, `idempotencyKey` и `occurredAt`
+передаются в подписанном envelope тела; отдельного заголовка с event id нет.
+Секрет не логируется.
 
-### 3.2. Входящий n8n → BizPilot
+### 3.2. Исходящий allowlist, feature flag и карантин
+
+- Payload валидируется строгой Zod-схемой (`z.strictObject`): разрешены только
+  `lead.title` (≤255), `lead.status`, `lead.priority`, `lead.category`, `url`,
+  `oldStatus`, `newStatus`. Неизвестные ключи и обёртка `data` отклоняются.
+- `oldStatus`/`newStatus` не-null только у `lead.status_changed`; у
+  `lead.created`/`lead.updated` — `null`.
+- В исходящих данных нет `summary`, текста заявки, email, телефона,
+  `workspaceId`, `actor`, `lead.id`, `leadScore`, `changedFields`. Состав
+  минимален: только поля уведомления (title/status/priority/category/url и
+  переход статуса).
+- `ENABLE_N8N_INTEGRATION=false` (по умолчанию) — единственный источник истины:
+  события не создаются, dispatcher не claim-ит outbox, HTTP-вызов не выполняется.
+- Legacy-события с несовместимым payload не отправляются: dispatcher переводит
+  их в `FAILED` с `lastError=INCOMPATIBLE_PAYLOAD: <причина>` без HTTP, не меняя
+  payload и не удаляя строку. Причина санитизируется и не содержит данных заявки.
+
+### 3.3. Входящий n8n → BizPilot
 
 ```text
 HMAC-SHA256(N8N_CALLBACK_SECRET, timestamp + "." + rawBody)
@@ -95,7 +113,11 @@ HMAC-SHA256(N8N_CALLBACK_SECRET, timestamp + "." + rawBody)
 
 ## 4. Outbox и БД
 
-- Lead + `AutomationEvent(PENDING)` — одна транзакция.
+- Lead + `AutomationEvent(PENDING)` — одна транзакция при `ENABLE_N8N_INTEGRATION=true`.
+- Gate `ENABLE_N8N_INTEGRATION=false`: события не создаются; dispatcher не
+  claim-ит outbox и не выполняет HTTP.
+- Legacy payload при включённом флаге quarantined (`INCOMPATIBLE_PAYLOAD`) без
+  HTTP и без изменения сохранённого payload.
 - Захват события — атомарный SQL с `FOR UPDATE SKIP LOCKED`; lease
   `lockedAt`/`lockToken` 5 минут; in-memory lock отсутствует.
 - `attempts` увеличивается только при фактическом HTTP-вызове.

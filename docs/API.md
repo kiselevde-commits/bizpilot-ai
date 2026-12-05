@@ -145,9 +145,12 @@ Query `GET /api/leads`: `page`, `limit`, `search`, `status`, `priority`,
 }
 ```
 
-Создание в одной транзакции создаёт `Lead`, `ActivityLog` и
-`AutomationEvent(PENDING)` с `idempotencyKey=lead.created:<leadId>`. После commit
-запускается best-effort dispatcher.
+Создание при `ENABLE_N8N_INTEGRATION=true` в одной транзакции создаёт `Lead`,
+`ActivityLog` и `AutomationEvent(PENDING)` с
+`idempotencyKey=lead.created:<leadId>`. При `PATCH` с непустым diff создаётся
+`lead.updated:<leadId>:<uuid>` или `lead.status_changed:<leadId>:<uuid>` (если
+изменён статус). После commit запускается best-effort dispatcher. При
+`ENABLE_N8N_INTEGRATION=false` события не создаются.
 
 `contactId` и `assignedToId` проверяются до записи: связанные Contact/User
 должны принадлежать текущему Workspace. Несуществующий или чужой ID даёт
@@ -417,14 +420,20 @@ nullable), оставшиеся после серверной проверки `
   "leadScore": 75,
   "category": "business_automation",
   "intent": "request",
-  "customerType": "b2b",
+  "customerType": "b2b", // только вручную; AI-анализ это поле не возвращает
   "priority": "HIGH"
 }
 ```
 
+Поле `customerType` не входит в результат AI-анализа и в UI; его можно задать
+вручную через API (или форму редактирования лида). Из AI-производных полей
+через apply обновляются только те, что вернула модель в ответе. Изменение
+AI-схемы для классификации `customerType` — отдельное продуктовое решение.
+
 В одной транзакции обновляются поля Lead и создаётся `ActivityLog`. Если
-`AutomationEvent` ещё `PENDING`/`RETRYING` и не захвачен dispatcher, payload
-события обновляется (summary/category/priority). Уже отправленное событие не
+`AutomationEvent` ещё `PENDING`/`RETRYING` и не захвачен dispatcher, в payload
+обновляются `lead.priority` и `lead.category` (category не записывается как
+`null`). Summary в payload события не передаётся. Уже отправленное событие не
 изменяется.
 
 ### 7.3. Generate reply
@@ -447,6 +456,9 @@ nullable), оставшиеся после серверной проверки `
 
 ADMIN/MANAGER. Query: `page`, `limit`, `status`, `sort`.
 
+События: `lead.created`, `lead.updated`, `lead.status_changed`. Payload —
+строгий allowlist без `data`-обёртки и без персональных данных:
+
 ```json
 {
   "success": true,
@@ -454,17 +466,21 @@ ADMIN/MANAGER. Query: `page`, `limit`, `status`, `sort`.
     "items": [
       {
         "id": "uuid",
-        "eventType": "lead.created",
+        "eventType": "lead.status_changed",
         "entityId": "lead-uuid",
         "payload": {
-          "title": "Название",
-          "priority": "HIGH",
-          "category": "business_automation",
-          "summary": null,
-          "url": "https://crm.example.com/leads/lead-uuid"
+          "lead": {
+            "title": "Название",
+            "status": "QUALIFIED",
+            "priority": "HIGH",
+            "category": "business_automation"
+          },
+          "url": "https://crm.example.com/leads/lead-uuid",
+          "oldStatus": "NEW",
+          "newStatus": "QUALIFIED"
         },
         "status": "PENDING",
-        "idempotencyKey": "lead.created:lead-uuid",
+        "idempotencyKey": "lead.status_changed:lead-uuid:uuid",
         "externalEventId": null,
         "attempts": 0,
         "lastError": null,
@@ -491,6 +507,7 @@ ADMIN/MANAGER.
   "success": true,
   "data": {
     "n8n": {
+      "enabled": true,
       "configured": true,
       "callbackConfigured": true,
       "integrationStatus": "ACTIVE",
@@ -529,6 +546,13 @@ ADMIN/MANAGER.
   "error": null
 }
 ```
+
+`n8n.enabled` — значение `ENABLE_N8N_INTEGRATION`. Четыре состояния:
+`enabled=false` — интеграция выключена; `enabled=true` + `configured=false` —
+неполная конфигурация (нет URL/secret); `configured=true` +
+`callbackConfigured=true` — активна; `configured=true` +
+`callbackConfigured=false` — активна, но callback-секрет не настроен или
+совпадает с webhook secret.
 
 `staleClaims` — строки `n8n_processed` в `CLAIMED` старше 15 минут. Они требуют
 ручной сверки; автоматическая переотправка отключена.
@@ -599,15 +623,16 @@ Payload:
 
 ```json
 {
-  "idempotencyKey": "lead.created:<leadId>",
+  "idempotencyKey": "lead.status_changed:<leadId>:<uuid>",
   "status": "delivered",
   "externalEventId": "n8n-execution-id",
   "error": null
 }
 ```
 
-`status`: `delivered` | `failed` (регистр нормализуется). Дополнительные поля,
-включая `workspaceId`, игнорируются.
+`idempotencyKey` — ключ исходного события (`lead.created`, `lead.updated` или
+`lead.status_changed`). `status`: `delivered` | `failed` (регистр нормализуется).
+Дополнительные поля, включая `workspaceId`, игнорируются.
 
 Переходы:
 

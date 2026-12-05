@@ -191,13 +191,15 @@ pnpm test:ai
 
 ## Автоматизация n8n + Telegram
 
-Создание заявки в одной транзакции создаёт `AutomationEvent(PENDING)`.
-Best-effort dispatcher после commit и lazy dispatcher на Dashboard/`/settings`/
-automation API отправляют подписанный HMAC-запрос в n8n. n8n проверяет подпись и
-timestamp, атомарно захватывает `n8n_processed`, отправляет Telegram и вызывает
+Создание заявки в одной транзакции создаёт `AutomationEvent(PENDING)`, если
+`ENABLE_N8N_INTEGRATION=true`. Best-effort dispatcher после commit и lazy
+dispatcher на Dashboard/`/settings`/automation API отправляют подписанный
+HMAC-запрос в n8n. n8n проверяет подпись, timestamp и строгий allowlist payload,
+атомарно захватывает `n8n_processed`, отправляет Telegram и вызывает
 `POST /api/webhooks/n8n`; событие становится `DELIVERED` или `FAILED`.
 
 ```env
+ENABLE_N8N_INTEGRATION=false
 N8N_WEBHOOK_URL=http://n8n:5678/webhook/lead-created
 N8N_WEBHOOK_SECRET=<32+ bytes>
 N8N_CALLBACK_SECRET=<32+ bytes, must differ>
@@ -214,6 +216,13 @@ pnpm test:webhook -- --idempotency-key "lead.created:<leadId>" --status delivere
 
 Возможности:
 
+- `ENABLE_N8N_INTEGRATION=false` (по умолчанию) — интеграция выключена: события
+  не создаются, HTTP не выполняется, UI показывает «Интеграция выключена».
+  `true` без URL/secret — события создаются, dispatch пропускается («n8n не
+  настроен»); `true` + URL/secret — активна.
+- события `lead.created`, `lead.updated`, `lead.status_changed`; плоский payload
+  без `data`-обёртки: `lead.{title,status,priority,category}`, `url`,
+  `oldStatus`/`newStatus` только для смены статуса;
 - статусы `PENDING → SENT → DELIVERED`, `RETRYING`, `FAILED`;
 - retry 1 + 3 (1/5/30 минут), максимум 24 часа, 4xx terminal, 429 `Retry-After`;
 - ручной retry ADMIN/MANAGER только для FAILED, тот же `idempotencyKey`;

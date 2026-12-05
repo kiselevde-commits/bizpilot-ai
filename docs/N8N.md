@@ -1,6 +1,9 @@
 # n8n, Telegram и автоматизация BizPilot AI
 
 **Статус:** код, миграции и тесты автоматизации реализованы.  
+**Контракт событий (2026-12):** `lead.created`, `lead.updated`,
+`lead.status_changed`; плоский payload без `data`-обёртки и без отдельного
+заголовка с идентификатором события.  
 **Runtime-проверка реального n8n + Telegram: BLOCKED** — в окружении разработки нет
 настроенного n8n, Telegram-бота и credentials. Workflow в
 `n8n/workflows/lead_created_notification.json` является **draft для импорта**, а не
@@ -17,43 +20,54 @@
 ## 1. Поток доставки
 
 ```text
-POST /api/leads
+POST /api/leads / PATCH /api/leads/:id
   └─ Prisma transaction
-       ├─ Lead
-       ├─ ActivityLog(lead.created)
-       └─ AutomationEvent(PENDING, idempotencyKey=lead.created:<leadId>)
+       ├─ Lead (+ ActivityLog)
+       └─ ENABLE_N8N_INTEGRATION=true?
+            ├─ false → AutomationEvent не создаётся
+            └─ true  → AutomationEvent(PENDING):
+                 lead.created:<leadId>                    (создание)
+                 lead.updated:<leadId>:<uuid>             (изменение без статуса)
+                 lead.status_changed:<leadId>:<uuid>      (смена статуса)
             │
             ├─ best-effort dispatcher после commit
             ├─ lazy dispatcher: Dashboard, /settings, /api/automation/*
             ▼
-       PostgreSQL lease: lockedAt + lockToken (5 минут)
-            │
+       dispatcher gate: ENABLE_N8N_INTEGRATION=false → claim не выполняется, HTTP нет
             ▼
-       POST N8N_WEBHOOK_URL
-       HMAC(N8N_WEBHOOK_SECRET, timestamp + "." + rawBody)
-            │
-            ▼
-       n8n workflow lead_created_notification
-            ├─ проверка HMAC/timestamp
-            ├─ INSERT ... ON CONFLICT DO NOTHING RETURNING в n8n_processed
-            ├─ Telegram sendMessage
-            ├─ UPDATE n8n_processed → SENT/FAILED
-            └─ POST /api/webhooks/n8n
-                 HMAC(N8N_CALLBACK_SECRET, timestamp + "." + rawBody)
-                      │
-                      ▼
-                 AutomationEvent → DELIVERED / FAILED
+       строгая Zod-валидация payload (validateLeadEventPayload)
+            ├─ несовместимый legacy payload → FAILED «INCOMPATIBLE_PAYLOAD: …», без HTTP
+            └─ ok
+                 ▼
+            PostgreSQL lease: lockedAt + lockToken (5 минут)
+                 │
+                 ▼
+            POST N8N_WEBHOOK_URL
+            HMAC(N8N_WEBHOOK_SECRET, timestamp + "." + rawBody)
+                 │
+                 ▼
+            n8n workflow lead_created_notification
+                 ├─ проверка HMAC/timestamp и строгого allowlist
+                 ├─ INSERT ... ON CONFLICT DO NOTHING RETURNING в n8n_processed
+                 ├─ Telegram sendMessage
+                 ├─ UPDATE n8n_processed → SENT/FAILED
+                 └─ POST /api/webhooks/n8n
+                      HMAC(N8N_CALLBACK_SECRET, timestamp + "." + rawBody)
+                           │
+                           ▼
+                      AutomationEvent → DELIVERED / FAILED
 ```
 
-CRM работает при выключенном n8n: события остаются `PENDING` (или `RETRYING`),
-интеграция отображается как `NOT_CONFIGURED`, ошибка видна в журнале.
+CRM работает при выключенном n8n. При `ENABLE_N8N_INTEGRATION=false` события не
+создаются, dispatch не захватывает outbox и не выполняет HTTP; UI показывает
+«Интеграция выключена». При флаге `true` без URL/secret события создаются,
+dispatch возвращает `skipped` («n8n не настроен»), а события старше 24 часов
+переводятся в `FAILED`. Подробнее — раздел 2.3.
 
 ## 2. Outbox и dispatcher
 
-- `Lead` и `AutomationEvent(PENDING)` создаются в одной Prisma-транзакции.
-- `idempotencyKey = lead.created:<leadId>`; при retry ключ не меняется.
-- Payload: `title`, `priority`, `category`, `summary`, `url`. Текст заявки, email,
-  телефон и другие контактные данные в payload не попадают.
+- `Lead` и `AutomationEvent(PENDING)` создаются в одной Prisma-транзакции, если
+  `ENABLE_N8N_INTEGRATION=true`.
 - Dispatcher за один вызов обрабатывает не более 10 событий.
 - Захват события — атомарный SQL с `FOR UPDATE SKIP LOCKED` и lease:
   `lockedAt`, `lockToken`, lease 5 минут. In-memory lock не используется.
@@ -69,6 +83,79 @@ dispatcher сравнивает их с параметром через `AT TIME
 сравнение зависит от timezone PostgreSQL-сессии и lease может считаться
 истёкшим раньше времени. Это проверено integration-тестом на реальном PostgreSQL.
 
+### 2.1. Каталог событий и idempotency
+
+| Событие               | Момент эмиссии                                                           | `idempotencyKey`                        |
+| --------------------- | ------------------------------------------------------------------------ | --------------------------------------- |
+| `lead.created`        | `POST /api/leads`, в транзакции создания заявки (dispatch после commit). | `lead.created:<leadId>` — стабильный.   |
+| `lead.updated`        | `PATCH /api/leads/:id`, если изменились поля и `status` не менялся.      | `lead.updated:<leadId>:<uuid>`.         |
+| `lead.status_changed` | `PATCH /api/leads/:id`, если среди изменённых полей есть `status`.       | `lead.status_changed:<leadId>:<uuid>`.  |
+
+`<uuid>` — UUID v4, уникальный на каждую попытку изменения; повторный retry
+использует тот же `idempotencyKey`. `lead.status_changed` имеет приоритет, если
+в одном запросе изменён и статус, и другие поля. `oldStatus`/`newStatus` не-null
+только у `lead.status_changed`; у `lead.created` и `lead.updated` они равны
+`null`. Пустой diff (запрос ничего не изменил) событие не создаёт.
+
+### 2.2. Payload (строгий allowlist)
+
+Тело webhook — плоский JSON: envelope-поля и payload на одном уровне, **без**
+обёртки `data`:
+
+```json
+{
+  "eventId": "f1c2e3d4-0000-4000-8000-000000000001",
+  "eventType": "lead.status_changed",
+  "idempotencyKey": "lead.status_changed:<leadId>:<uuid>",
+  "occurredAt": "2026-12-05T12:00:00.000Z",
+  "lead": {
+    "title": "Нужна автоматизация продаж",
+    "status": "QUALIFIED",
+    "priority": "HIGH",
+    "category": "business_automation"
+  },
+  "url": "https://crm.example.com/leads/<leadId>",
+  "oldStatus": "NEW",
+  "newStatus": "QUALIFIED"
+}
+```
+
+Разрешены только:
+
+- `lead.title` (≤255), `lead.status`, `lead.priority`, `lead.category`;
+- `url` — `string | null`; `null`, если `APP_BASE_URL` не задан;
+- `oldStatus`, `newStatus` — `string | null`, только для `lead.status_changed`.
+
+Запрещены и отвергаются строгой Zod-схемой (`validateLeadEventPayload` в
+dispatcher и отдельная проверка allowlist в workflow): `summary`,
+`workspaceId`, `actor`, `lead.id`, `leadScore`, `changedFields`, `message`,
+`email`, `phone`, неизвестные ключи и обёртка `data`. Текст заявки,
+контактные данные и персональные данные в payload не попадают. `category`
+не nullable: заявка без категории передаётся как `other`.
+
+### 2.3. Выключенная интеграция и состояния
+
+`ENABLE_N8N_INTEGRATION` — единственный источник истины (по умолчанию `false`).
+
+| Флаг | URL + webhook secret | Callback secret | Поведение |
+| ---- | -------------------- | --------------- | --------- |
+| `false` | — | — | События не создаются, dispatch не claim-ит outbox, HTTP запрещён, UI «Интеграция выключена». |
+| `true` | не заданы | — | События создаются; dispatch `skipped` с `lastError` «n8n не настроен», событие остаётся `PENDING`/`RETRYING`; старше 24 часов → `FAILED`. |
+| `true` | заданы | задан и отличается от webhook secret | Интеграция активна; `integrationStatus=ACTIVE`, `callbackConfigured=true`. |
+| `true` | заданы | отсутствует или совпадает с webhook secret | Интеграция активна, но callback не подтверждён: `callbackConfigured=false`, UI предупреждает о проблеме callback; `DELIVERED` по callback невозможен. |
+
+`GET /api/automation/status` возвращает `n8n.enabled`, `configured`,
+`callbackConfigured` и `integrationStatus`, поэтому UI различает эти состояния.
+
+#### Карантин legacy payload
+
+События, созданные до введения нового контракта (плоский payload или обёртка
+`data`), при claim не отправляются: строгая валидация возвращает ошибку, событие
+переводится в `FAILED` с `lastError = "INCOMPATIBLE_PAYLOAD: <причина>"`.
+HTTP-вызов не выполняется, payload записи не изменяется, строка не удаляется и
+остаётся доступной для диагностики в `/settings`. Пример причины:
+`INCOMPATIBLE_PAYLOAD: unknown_key: summary`.
+
 ## 3. HMAC
 
 ### 3.1. BizPilot → n8n
@@ -80,8 +167,12 @@ signature = HMAC-SHA256(N8N_WEBHOOK_SECRET, timestamp + "." + rawBody)
 Заголовки:
 
 - `X-BizPilot-Signature` — lowercase hex;
-- `X-BizPilot-Timestamp` — Unix epoch seconds;
-- `X-BizPilot-Event-Id` — `idempotencyKey`.
+- `X-BizPilot-Timestamp` — Unix epoch seconds.
+
+Отдельного заголовка с идентификатором события нет: `eventId`,
+`eventType`, `idempotencyKey` и `occurredAt` передаются в envelope внутри
+подписанного тела. Workflow проверяет, что `idempotencyKey` относится к
+разрешённым событиям, и использует его как ключ дедупликации.
 
 n8n проверяет подпись constant-time и timestamp ±5 минут **до** записи в
 `n8n_processed` и отправки в Telegram.
@@ -109,12 +200,15 @@ Payload callback:
 
 ```json
 {
-  "idempotencyKey": "lead.created:<leadId>",
+  "idempotencyKey": "lead.status_changed:<leadId>:<uuid>",
   "status": "delivered",
   "externalEventId": "<n8n execution id>",
   "error": null
 }
 ```
+
+`idempotencyKey` — ключ исходного события (`lead.created`,
+`lead.updated` или `lead.status_changed`).
 
 `status`: `delivered` или `failed`. Поле `workspaceId` не передаётся и не
 принимается как источник истины: workspace берётся из найденного
@@ -205,6 +299,7 @@ docker compose --env-file .env.docker --profile automation up -d
 
 | Переменная                               | Назначение                                                          |
 | ---------------------------------------- | ------------------------------------------------------------------- |
+| `ENABLE_N8N_INTEGRATION`                 | Feature flag, по умолчанию `false`. Включает outbox-события и HTTP.  |
 | `N8N_WEBHOOK_URL`                        | URL webhook n8n. В Compose: `http://n8n:5678/webhook/lead-created`. |
 | `N8N_WEBHOOK_SECRET`                     | Исходящая HMAC-подпись.                                             |
 | `N8N_CALLBACK_SECRET`                    | Входящая HMAC-подпись; должен отличаться от webhook secret.         |
@@ -289,20 +384,29 @@ psql -U postgres -d bizpilot \
 3. В n8n создайте credential типа **Telegram API** с именем
    `BizPilot Telegram` и токеном.
 4. В Compose задайте `TELEGRAM_CHAT_ID`; токен в n8n credential, не в workflow.
-5. Сообщение содержит только:
+5. Сообщение содержит только разрешённые поля:
    - название заявки;
+   - статус;
    - приоритет;
    - категорию;
-   - краткое резюме (если AI-анализ уже применён и событие ещё не отправлено);
+   - изменение статуса `oldStatus → newStatus` (только для
+     `lead.status_changed`);
    - ссылку на заявку при наличии `APP_BASE_URL`.
 
-Текст заявки, email, телефон и другие персональные данные не отправляются.
-Сообщение отправляется как plain text (без `parse_mode`), чтобы исключить
-HTML-инъекции из данных заявки.
+Текст заявки, email, телефон, summary и другие персональные данные не
+отправляются. Сообщение отправляется как plain text (без `parse_mode`), чтобы
+исключить HTML-инъекции из данных заявки.
 
 ## 8. Импорт workflow
 
 Файл: `n8n/workflows/lead_created_notification.json`. Это **DRAFT**.
+
+Workflow принимает три события (`lead.created`, `lead.updated`,
+`lead.status_changed`) и валидирует плоский payload по allowlist: envelope
+(`eventId`, `eventType`, `idempotencyKey`, `occurredAt`) + `lead.{title,status,
+priority,category}` + `url` + `oldStatus`/`newStatus`. Неизвестные ключи,
+обёртка `data`, `summary`, контактные данные и отдельный заголовок с id события
+не поддерживаются: такого заголовка нет, а неизвестные поля отклоняются.
 
 1. Откройте n8n UI.
 2. Создайте Postgres credential `BizPilot n8n dedupe`:
@@ -320,11 +424,11 @@ HTML-инъекции из данных заявки.
 Порядок узлов:
 
 1. Webhook (raw body).
-2. Code: проверка HMAC и timestamp.
+2. Code: проверка HMAC и timestamp; strict allowlist payload; invalid → stop до side effect.
 3. Postgres: атомарный `CLAIMED` / `DO NOTHING`.
 4. Ветка дубликата: `SENT` → повторный callback; `CLAIMED < 15 мин` → duplicate;
    `CLAIMED >= 15 мин` → manual reconciliation; `FAILED` → атомарный reclaim.
-5. Telegram: sendMessage.
+5. Telegram: sendMessage (title, status, priority, category, status transition, link), plain text без `parse_mode`.
 6. Postgres: `SENT`/`FAILED`.
 7. Code: подписанный callback в BizPilot.
 8. Error output Telegram → `FAILED` + callback `failed`.
@@ -335,9 +439,14 @@ Workflow не сохраняет execution data с payload (`saveDataSuccessExec
 ## 9. API и UI диагностики
 
 - `GET /api/automation/events` — журнал (ADMIN/MANAGER), пагинация.
-- `GET /api/automation/status` — состояние n8n/Telegram, counts, stale claims.
+- `GET /api/automation/status` — состояние n8n/Telegram, `enabled`,
+  `configured`, `callbackConfigured`, counts, stale claims.
 - `POST /api/automation/events/:id/retry` — ручной retry (ADMIN/MANAGER).
 - `/settings` — профиль, статус интеграций, журнал, ошибки, кнопка «Повторить».
+
+UI различает четыре состояния: выключена, неполная конфигурация, активна,
+активна с предупреждением о callback. В журнале заголовок события берётся из
+`payload.lead.title`; для старых записей используется legacy-поле `title`.
 
 `GET /api/automation/status` возвращает `staleClaims` — строки `n8n_processed` в
 статусе `CLAIMED` старше 15 минут. Они требуют ручной сверки.

@@ -156,6 +156,8 @@
 | 24.22 Stage 0 instructions              | PLAN раздел 2                                 | PASS                                    |
 | 24.23 Acceptance v1.2                   | PLAN 7.2                                      | PASS (план)                             |
 
+> Примечание (docs-only fix 2026-12-05): пункт 24.4 — `customer_type` есть только как enum в Prisma; AI customerType не производит, поле задаётся только вручную (решение владельца).
+
 ### 2.4. Созданные файлы
 
 - `AGENTS.md`

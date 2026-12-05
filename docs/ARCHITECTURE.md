@@ -22,7 +22,7 @@ BizPilot AI — single-tenant (фактически) SaaS-приложение �
 - подтверждение и применение результата анализа пользователем;
 - история AI-анализов;
 - ActivityLog;
-- outbox-доставка события `lead.created` в n8n;
+- outbox-доставка событий `lead.created`, `lead.updated`, `lead.status_changed` в n8n (за feature flag);
 - HMAC в обе стороны, идемпотентность через PostgreSQL;
 - Telegram-уведомление через n8n;
 - Docker Compose для app + PostgreSQL, отдельный profile для n8n;
@@ -37,7 +37,7 @@ BizPilot AI — single-tenant (фактически) SaaS-приложение �
 2. **Workspace scope везде:** `workspaceId` берётся из пользователя, загруженного из БД, а не из запроса клиента.
 3. **JWT-сессия, но роль/Workspace перечитываются из БД** в каждом сервисном вызове. JWT не является источником истины для прав.
 4. **AI не меняет бизнес-данные.** Анализ сохраняется в `AIAnalysis`; применение — отдельная транзакция после подтверждения пользователем.
-5. **Outbox + lazy dispatcher.** Lead и `AutomationEvent(PENDING)` создаются одной транзакцией. Dispatcher вызывается после создания, на Dashboard, Settings/Automation и automation API. Надёжность — в PostgreSQL lease, а не в Promise.
+5. **Outbox + lazy dispatcher.** Lead и `AutomationEvent(PENDING)` создаются одной транзакцией при `ENABLE_N8N_INTEGRATION=true`. Dispatcher вызывается после создания, на Dashboard, Settings/Automation и automation API. Надёжность — в PostgreSQL lease, а не в Promise.
 6. **n8n dedupe в PostgreSQL** через `n8n_processed` и атомарный `INSERT ... ON CONFLICT DO NOTHING RETURNING`.
 7. **Две разные HMAC-схемы:** исходящая (`N8N_WEBHOOK_SECRET`) и callback (`N8N_CALLBACK_SECRET`), обе подписывают `timestamp + "." + rawBody`, окно ±5 минут, constant-time compare.
 8. **Точные версии до установки.** Версии зафиксированы в разделе 3; `package.json` без `^`/`~`, lockfile коммитится.
@@ -225,25 +225,29 @@ Radix-примитивы shadcn/ui (точные версии):
 1. Пользователь подтверждает результат.
 2. `POST /api/leads/:id/apply-analysis` с `analysisId`.
 3. Service проверяет, что анализ принадлежит заявке/Workspace и имеет статус SUCCESS.
-4. В одной транзакции обновляются `leadScore`, `scoreBreakdown`, `category`, `intent`, `customerType`, `priority`, `summary` и создаётся ActivityLog.
+4. В одной транзакции обновляются `leadScore`, `scoreBreakdown`, `category`, `intent`, `priority`, `summary` и создаётся ActivityLog; `customerType` принимается API, но AI его не возвращает — задаётся только вручную (решение 2026-12-05).
 5. Контакт/задача создаются отдельными явными действиями пользователя через обычные CRUD endpoints (с предзаполненными данными), без автоматического объединения дублей.
 
 ### 5.5. Создание заявки и outbox
 
-1. `POST /api/leads` создаёт Lead и `AutomationEvent(PENDING)` в одной Prisma-транзакции.
-2. `idempotencyKey = lead.created:<leadId>`; payload содержит title, priority, category, summary, url.
-3. После commit — best-effort `dispatchPendingEvents()` (fire-and-forget, только ускоритель).
-4. Если n8n недоступен, событие остаётся PENDING в PostgreSQL; CRM продолжает работать.
+1. `POST /api/leads` создаёт Lead и `AutomationEvent(PENDING)` в одной Prisma-транзакции при `ENABLE_N8N_INTEGRATION=true`.
+2. `lead.created`: `idempotencyKey = lead.created:<leadId>` — стабильный, при retry не меняется.
+3. `PATCH /api/leads/:id` при непустом diff создаёт `lead.updated:<leadId>:<uuid>`; при изменении статуса — `lead.status_changed:<leadId>:<uuid>`.
+4. Payload — строгий allowlist: `lead.{title,status,priority,category}`, `url`, `oldStatus`/`newStatus` (только для `lead.status_changed`). `summary`, текст заявки, контакты, `workspaceId`, `actor`, `lead.id`, `leadScore` и неизвестные ключи не передаются.
+5. После commit — best-effort `dispatchPendingEvents()` (fire-and-forget, только ускоритель).
+6. `ENABLE_N8N_INTEGRATION=false` (по умолчанию): события не создаются, CRM продолжает работать.
 
 ### 5.6. Lazy dispatcher
 
 1. Вызывается после создания Lead, на Dashboard, Settings/Automation и `GET /api/automation/status|events`.
-2. Обрабатывает максимум 10 готовых событий за запрос.
-3. Атомарно захватывает события через `lockedAt`/`lockToken` (lease 5 минут) с `FOR UPDATE SKIP LOCKED`.
-4. События старше 24 часов переводятся в FAILED без отправки.
-5. Отправляет подписанный webhook в n8n; обновляет статус, attempts, nextRetryAt, lastError.
-6. `SENT` ждёт callback; `DELIVERED`/`FAILED` — по callback.
-7. Ограничение: доставка eventual; без трафика приложения PENDING-события задерживаются. Это документируется в README и `docs/N8N.md`.
+2. Gate `ENABLE_N8N_INTEGRATION`: при `false` dispatcher не claim-ит события и не выполняет HTTP.
+3. Обрабатывает максимум 10 готовых событий за запрос.
+4. Атомарно захватывает события через `lockedAt`/`lockToken` (lease 5 минут) с `FOR UPDATE SKIP LOCKED`.
+5. Строгая Zod-валидация payload: legacy-события с `data`-обёрткой или запрещёнными ключами переводятся в `FAILED` с `lastError=INCOMPATIBLE_PAYLOAD: <причина>` без HTTP; payload и строка сохраняются.
+6. События старше 24 часов переводятся в FAILED без отправки.
+7. Отправляет подписанный webhook в n8n; обновляет статус, attempts, nextRetryAt, lastError.
+8. `SENT` ждёт callback; `DELIVERED`/`FAILED` — по callback.
+9. Ограничение: доставка eventual; без трафика приложения PENDING-события задерживаются. Это документируется в README и `docs/N8N.md`.
 
 ### 5.7. n8n → BizPilot callback
 
@@ -289,7 +293,7 @@ Radix-примитивы shadcn/ui (точные версии):
 | TaxMode               | `NONE`, `INCLUDED`, `EXCLUDED`                                                        |
 | AcceptanceMethod      | `IN_PERSON`, `PHONE`, `EMAIL`, `MESSENGER`                                            |
 
-Правило: enum category/intent/customer_type одинаковы в Prisma, Zod и AI response schema. Произвольные строки запрещены. Enum'ы `OrderStatus`, `PaymentStatus`, `PaymentMethod`, `FinancialEventType` используются реализованными API/UI заказов, платежей, возвратов и финансовой аналитики.
+Правило: enum category/intent/customer_type одинаковы в Prisma и Zod; customerType отсутствует в AI response schema (AI его не производит; поле задаётся только вручную — решение 2026-12-05). Произвольные строки запрещены. Enum'ы `OrderStatus`, `PaymentStatus`, `PaymentMethod`, `FinancialEventType` используются реализованными API/UI заказов, платежей, возвратов и финансовой аналитики.
 
 ### 7.2. Workspace
 
@@ -349,7 +353,7 @@ Radix-примитивы shadcn/ui (точные версии):
 | priority                  | Priority                    | default MEDIUM                         |
 | category                  | LeadCategory?               | заполняется только apply               |
 | intent                    | LeadIntent?                 | заполняется только apply               |
-| customerType              | CustomerType?               | заполняется только apply               |
+| customerType              | CustomerType?               | заполняется только вручную через apply/API; AI его не возвращает (решение 2026-12-05) |
 | summary                   | String?                     | max 300                                |
 | leadScore                 | Int?                        | 0–100                                  |
 | scoreBreakdown            | Json?                       | 5 целых 0–100                          |
@@ -440,9 +444,9 @@ Radix-примитивы shadcn/ui (точные версии):
 | --------------------- | --------------------------- | ----------------------------------------- |
 | id                    | String @id @default(uuid()) | внутренний UUID                           |
 | workspaceId           | String                      | FK Workspace                              |
-| eventType             | String                      | `lead.created`                            |
+| eventType             | String                      | `lead.created`, `lead.updated`, `lead.status_changed` |
 | entityId              | String                      | lead id                                   |
-| payload               | Json                        | title, priority, category, summary, url   |
+| payload               | Json                        | strict allowlist: `lead.{title,status,priority,category}`, `url`, `oldStatus`, `newStatus` |
 | status                | AutomationEventStatus       | default PENDING                           |
 | idempotencyKey        | String @unique              | основной ключ дедупликации                |
 | externalEventId       | String?                     | n8n execution id, диагностика             |
@@ -777,7 +781,7 @@ UI `/ai-assistant` при `configured: false` показывает состоя�
 `POST /api/leads/:id/apply-analysis`:
 
 - проверяет `analysisId`, принадлежность Lead/Workspace, status SUCCESS;
-- в транзакции обновляет `leadScore`, `scoreBreakdown`, `category`, `intent`, `customerType`, `priority`, `summary`;
+- в транзакции обновляет `leadScore`, `scoreBreakdown`, `category`, `intent`, `priority`, `summary` (значения из тела запроса); `customerType` API принимает, но AI его не производит — из AI-производных полей обновляются только те, что есть в ответе модели; `customerType` задаётся только вручную (**решение 2026-12-05**);
 - создаёт ActivityLog `lead.ai_applied`;
 - не создаёт контакт/задачу автоматически; UI предлагает отдельные явные действия;
 - повторное применение того же analysisId возвращает актуальный Lead; ActivityLog создаётся только при фактическом изменении полей (без duplicate log).
@@ -797,9 +801,12 @@ UI `/ai-assistant` при `configured: false` показывает состоя�
 
 ### 11.1. Outbox
 
-- `AutomationEvent` создаётся в транзакции с Lead.
-- `idempotencyKey = lead.created:<leadId>`; при retry не меняется.
-- Payload: title, priority, category, summary, public URL. Текст заявки и контактные данные не включаются.
+- `AutomationEvent` создаётся в транзакции с Lead только при `ENABLE_N8N_INTEGRATION=true`.
+- Каталог: `lead.created:<leadId>` (стабильный), `lead.updated:<leadId>:<uuid>`, `lead.status_changed:<leadId>:<uuid>` (UUID на попытку; при retry ключ не меняется).
+- Payload — плоский strict allowlist: `lead.{title,status,priority,category}`, `url`, `oldStatus`/`newStatus` только для `lead.status_changed`. `summary`, текст заявки, контакты, `workspaceId`, `actor`, `lead.id`, `leadScore` и неизвестные ключи не включаются.
+- Исходящий JSON не содержит обёртки `data`.
+- Gate `ENABLE_N8N_INTEGRATION=false`: события не создаются, dispatcher не claim-ит outbox, HTTP не выполняется.
+- Legacy payload при `true` quarantined: `FAILED` + `INCOMPATIBLE_PAYLOAD: <причина>`, без HTTP и без изменения payload.
 - Dispatcher: max 10 событий, lease 5 минут, `FOR UPDATE SKIP LOCKED`, `lockedAt` + `lockToken`.
 - Claim SQL сравнивает Prisma `timestamp(3)`-колонки через `AT TIME ZONE 'UTC'`, иначе lease зависит от timezone PostgreSQL-сессии.
 - `attempts` увеличивается только при фактическом HTTP-вызове.
@@ -821,7 +828,7 @@ UI `/ai-assistant` при `configured: false` показывает состоя�
 
 `HMAC-SHA256(N8N_WEBHOOK_SECRET, timestamp + "." + rawBody)`.
 
-`timestamp` — Unix epoch seconds в виде строки; подпись — lowercase hex. `X-BizPilot-Event-Id` = `idempotencyKey`. Headers: `X-BizPilot-Signature`, `X-BizPilot-Timestamp`, `X-BizPilot-Event-Id`. n8n проверяет constant-time и timestamp ±5 минут. Секрет не логируется и не попадает в workflow JSON.
+`timestamp` — Unix epoch seconds в виде строки; подпись — lowercase hex. Headers: `X-BizPilot-Signature`, `X-BizPilot-Timestamp`. Идентификатор события (`eventId`), тип, `idempotencyKey` и `occurredAt` передаются в подписанном envelope тела; отдельного заголовка с event id нет. n8n проверяет constant-time и timestamp ±5 минут. Секрет не логируется и не попадает в workflow JSON.
 
 ### 11.4. HMAC callback
 
@@ -836,10 +843,10 @@ n8n → BizPilot: `HMAC-SHA256(N8N_CALLBACK_SECRET, timestamp + "." + rawBody)`,
 Порядок nodes:
 
 1. Webhook (raw body, headers, response node).
-2. Code: HMAC + timestamp; invalid → stop до side effect.
+2. Code: HMAC + timestamp; strict allowlist payload (3 события, плоский `lead.*`, без `data`-обёртки); invalid → stop до side effect.
 3. Postgres: `INSERT INTO n8n_processed (idempotency_key, status) VALUES ($1, 'CLAIMED') ON CONFLICT (idempotency_key) DO NOTHING RETURNING idempotency_key`.
 4. Ветка дубликата: `SENT` → повторный callback без Telegram; `CLAIMED < 15 мин` → duplicate; `CLAIMED ≥ 15 мин` → manual reconciliation; `FAILED` → атомарный reclaim `UPDATE ... WHERE status='FAILED'` и повторная отправка.
-5. Telegram: сообщение (title, priority, category, summary, link), plain text.
+5. Telegram: сообщение (title, status, priority, category, status transition, link), plain text без `parse_mode`.
 6. Postgres: `status='SENT'`, `processed_at=now()`, `external_event_id`; при ошибке Telegram `FAILED` + безопасный `last_error`.
 7. Code: подписанный callback в BizPilot; `$env` для секретов, raw body string для подписи.
 8. Error output Telegram → FAILED + callback failed.
@@ -848,18 +855,18 @@ Execution data с payload не сохраняется (`saveDataSuccessExecution
 
 ### 11.6. Telegram
 
-ENV: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (для n8n/локального compose; в приложении не используются для отправки). Токен хранится в n8n Credential; workflow использует credential и `TELEGRAM_CHAT_ID`. Сообщение: название, приоритет, категория, краткое резюме, ссылка при наличии `APP_BASE_URL`. Только уведомления; приём сообщений отложен.
+ENV: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (для n8n/локального compose; в приложении не используются для отправки). Токен хранится в n8n Credential; workflow использует credential и `TELEGRAM_CHAT_ID`. Сообщение: название, статус, приоритет, категория, изменение статуса (только `lead.status_changed`), ссылка при наличии `APP_BASE_URL`. Summary и контактные данные не передаются. Только уведомления; приём сообщений отложен.
 
 ### 11.7. Интеграции и Settings
 
-Seed: `n8n` и `telegram` со статусом NOT_CONFIGURED. При успешном вызове n8n — ACTIVE + `lastCheckedAt`; при ошибке — ERROR. При callback DELIVERED — telegram ACTIVE; FAILED — ERROR. ACTIVE не выставляется только из-за наличия ENV; если ENV снят, status API показывает NOT_CONFIGURED независимо от исторического значения в БД.
+Seed: `n8n` и `telegram` со статусом NOT_CONFIGURED. `ENABLE_N8N_INTEGRATION=false` — единственный источник истины: события не создаются, status API показывает `enabled=false` и NOT_CONFIGURED. При включённом флаге и успешном вызове n8n — ACTIVE + `lastCheckedAt`; при ошибке — ERROR. При callback DELIVERED — telegram ACTIVE; FAILED — ERROR. ACTIVE не выставляется только из-за наличия ENV; без URL/secret status API показывает NOT_CONFIGURED, а `callbackConfigured=false` предупреждает о проблеме callback.
 
 Settings: read-only profile, automation status, integrations status, журнал событий, кнопка ручного retry, logout. Формы изменения секретов/ENV не создаются. OPERATOR видит только profile/logout; automation/integrations sections доступны ADMIN/MANAGER.
 
 ### 11.8. Реализованные API и UI этапа 4
 
 - `GET /api/automation/events` — ADMIN/MANAGER, пагинация, lazy dispatcher.
-- `GET /api/automation/status` — counts, конфигурация n8n/Telegram, stale CLAIMED, политика retry.
+- `GET /api/automation/status` — counts, `enabled`/`configured`/`callbackConfigured`, конфигурация n8n/Telegram, stale CLAIMED, политика retry.
 - `POST /api/automation/events/:id/retry` — ADMIN/MANAGER, Origin check, только FAILED, <24h, тот же key; после смены статуса dispatcher пытается отправить событие.
 - `POST /api/webhooks/n8n` — HMAC, raw body 64 KB, timestamp ±5 минут, Zod, идемпотентность.
 - `/settings` — read-only профиль, n8n/Telegram, политика доставки, журнал с ошибками и временем последней попытки, retry для FAILED.
@@ -1018,8 +1025,8 @@ docker compose --env-file .env.docker --profile automation up -d
 - `SEED_ADMIN_PASSWORD`
 - `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS=60000`
 - `AI_PROVIDER=openai-compatible` (в тестах `mock` + `ALLOW_MOCK_AI=true`)
-- `N8N_WEBHOOK_URL`
-- `N8N_WEBHOOK_SECRET`
+- `ENABLE_N8N_INTEGRATION=false` (feature flag; `false` отключает outbox-события и HTTP, `true` включает)
+- `N8N_WEBHOOK_URL`, `N8N_WEBHOOK_SECRET` (обязательны только при `ENABLE_N8N_INTEGRATION=true`)
 - `N8N_CALLBACK_SECRET` (обязан отличаться от webhook secret)
 - `N8N_TIMEOUT_MS=10000`
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (для n8n/compose)
