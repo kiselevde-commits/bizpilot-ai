@@ -196,9 +196,17 @@ jobs:
           EOF
       - name: Run live HTTP suite
         # API-only Playwright tests: no browser binary is required.
+        env:
+          # C5a diagnosis only: surface Playwright's webServer lifecycle
+          # (Starting / already available / Waiting / Timed out) and the
+          # config it actually loaded. Debug logging of the child's stdout is
+          # gated on DEBUG=pw:webserver in Playwright 1.65.1
+          # (lib/runner/index.js:978-987), so this is the only way to see it.
+          DEBUG: "pw:webserver,pw:config"
         timeout-minutes: 25
         run: |
           set -o pipefail
+          echo "DEBUG=$DEBUG"
           pnpm exec playwright test --config=playwright.http.config.ts 2>&1 | tee http-live.log
       - name: Upload failure artifacts
         if: failure()
