@@ -2,11 +2,13 @@
 /**
  * Fail-closed guard for the isolated BizPilot test database (Phase B).
  *
- * The test cluster lives in `.pg-test` on 127.0.0.1:54329 and is physically
- * separated from the development cluster on 127.0.0.1:5432. This script proves
- * that the effective configuration really points at the test cluster before
- * anything destructive (migrations, integration tests, builds) is allowed to
- * run. Every mismatch exits with code 1.
+ * Aim: prove the test target is distinct from dev/prod before anything
+ * destructive (migrations, integration tests, builds) is allowed to run. The
+ * host may be localhost, 127.0.0.1 or a dedicated CI service alias; the exact
+ * host/port is not asserted here -- that decision belongs to the guard in
+ * tests/helpers/test-database-guard.ts. Locally the test cluster lives in
+ * `.pg-test` on 127.0.0.1:54329, physically separated from the development
+ * cluster on 127.0.0.1:5432. Every mismatch exits with code 1.
  *
  * Connection strings and passwords are never printed, so a failure cannot leak
  * credentials into logs.
@@ -23,11 +25,18 @@ const ENV_FILE = path.join(ROOT, ".env.test");
 export const TEST_DB_COMMENT = "bizpilot-test-env v1";
 
 const EXPECTED = {
-  host: "127.0.0.1",
-  port: "54329",
   database: "bizpilot_test",
   user: "bizpilot_test",
 };
+
+/**
+ * Hosts an isolated test database may live on.
+ *
+ * keep in sync with tests/helpers/test-database-guard.ts ALLOWED_HOSTS --
+ * `.mjs` cannot import the TypeScript module, so the list is repeated here.
+ * `URL.hostname` keeps the IPv6 brackets, hence both forms are listed.
+ */
+const ALLOWED_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "postgres"]);
 
 const DEV_TUPLE = {
   host: "127.0.0.1",
@@ -185,12 +194,10 @@ function main() {
 
   const target = parseTarget(databaseUrl);
 
-  if (target.host !== EXPECTED.host) {
-    fail(`host must be ${EXPECTED.host} (got: ${target.host}).`);
-  }
-
-  if (target.port !== EXPECTED.port) {
-    fail(`port must be ${EXPECTED.port} (got: ${target.port}).`);
+  if (!ALLOWED_HOSTS.has(target.host)) {
+    fail(
+      "only local or dedicated test-service hosts are allowed (localhost, 127.0.0.1, IPv6 loopback, postgres).",
+    );
   }
 
   if (target.database !== EXPECTED.database) {

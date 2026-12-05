@@ -6,17 +6,17 @@ import { defineConfig } from "vitest/config";
  * Integration-only Vitest configuration.
  *
  * The integration suites talk to a real PostgreSQL cluster at
- * `127.0.0.1:54329`. With the default fork pool, Vitest spawns one child process
- * per test file, so a full run created sixteen short-lived Node processes in a
- * row. On Windows a fraction of those workers failed to open their first TCP
- * connection and Prisma reported `Can't reach database server` for a single file
- * (roughly one run in four), even though the postmaster stayed up and logged no
- * FATAL. The failure was client-side spawn pressure, not test logic.
+ * `127.0.0.1:54329`. On Windows the thread pool intermittently crashed the whole
+ * run with an access violation (exit code 0xC0000005) that had nothing to do
+ * with test logic. An A/B experiment on 2026-12-05 ran ten fork-pool runs with
+ * zero access violations, so the fork pool is used instead. A client-side Prisma
+ * P1001 ("Can't reach database server") can still appear rarely (one of ten
+ * runs) when a per-file worker tears down; the postmaster stays up and logs no
+ * FATAL, so this is a client event rather than a cluster failure.
  *
- * The thread pool keeps the per-file module isolation the suites rely on while
- * reusing one process, so the spawn churn disappears without letting state leak
- * between files (a single shared fork did leak and broke the time-based outbox
- * tests).
+ * Fork processes give every test file its own module state, so the time-based
+ * outbox suites cannot leak state between files (a single shared fork did leak
+ * and broke them).
  */
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
@@ -35,7 +35,12 @@ export default defineConfig(({ mode }) => {
       clearMocks: true,
       env: { ...env, ...databaseEnv },
       setupFiles: ["./tests/setup.ts"],
-      pool: "threads",
+      pool: "forks",
+      // One worker at a time: the suites share a single PostgreSQL postmaster,
+      // and a full run of seventeen parallel workers intermittently produced a
+      // client-side P1001 ("Can't reach database server") on Windows. With the
+      // fork pool this bounds how many per-file processes run concurrently.
+      maxWorkers: 1,
       server: {
         deps: {
           inline: ["next-auth"],
