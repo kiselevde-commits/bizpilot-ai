@@ -291,30 +291,79 @@ describe("AIService.applyAnalysis", () => {
 
     (prisma.automationEvent.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: "event-1",
-      payload: { title: "Заявка", url: "https://crm.example.com/leads/lead-1" },
+      payload: {
+        lead: {
+          title: "Заявка",
+          status: "NEW",
+          priority: "MEDIUM",
+          category: "other",
+        },
+        url: "https://crm.example.com/leads/lead-1",
+        oldStatus: null,
+        newStatus: null,
+      },
     });
     (prisma.automationEvent.updateMany as ReturnType<typeof vi.fn>).mockResolvedValue({ count: 1 });
 
     await service.applyAnalysis(mockLeadId, applyInput, mockUser);
 
-    expect(prisma.automationEvent.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          id: "event-1",
-          lockedAt: null,
-          status: { in: ["PENDING", "RETRYING"] },
-        }),
-        data: expect.objectContaining({
-          payload: expect.objectContaining({
+    expect(prisma.automationEvent.updateMany).toHaveBeenCalledTimes(1);
+
+    const data = (
+      (prisma.automationEvent.updateMany as ReturnType<typeof vi.fn>).mock.calls[0]![0] as {
+        data: { payload: Record<string, unknown> };
+      }
+    ).data;
+
+    expect(data.payload).toEqual({
+      lead: {
+        title: "Заявка",
+        status: "NEW",
+        priority: "HIGH",
+        category: "crm_integration",
+      },
+      url: "https://crm.example.com/leads/lead-1",
+      oldStatus: null,
+      newStatus: null,
+    });
+    expect(data.payload).not.toHaveProperty("summary");
+    expect(data.payload).not.toHaveProperty("priority");
+    expect(data.payload).not.toHaveProperty("category");
+  });
+
+  it("не трогает legacy payload без вложенного lead", async () => {
+    const service = makeService();
+    (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue(mockLead);
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Prisma mock type is complex
+    (prisma.$transaction as any).mockImplementation(async (callback: any) =>
+      callback({
+        lead: {
+          update: vi.fn().mockResolvedValue({
+            id: mockLeadId,
             title: "Заявка",
-            url: "https://crm.example.com/leads/lead-1",
-            summary: "Резюме по заявке",
-            category: "crm_integration",
+            status: "NEW",
             priority: "HIGH",
+            summary: "Резюме по заявке",
+            leadScore: 85,
+            category: "crm_integration",
+            intent: "request",
+            customerType: "b2b",
+            updatedAt: new Date(),
           }),
-        }),
+        },
+        activityLog: { create: vi.fn().mockResolvedValue({}) },
       }),
     );
+
+    (prisma.automationEvent.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: "event-legacy",
+      payload: { title: "Заявка", summary: "Резюме", url: null },
+    });
+
+    await service.applyAnalysis(mockLeadId, applyInput, mockUser);
+
+    expect(prisma.automationEvent.updateMany).not.toHaveBeenCalled();
   });
 
   it("отклоняет несуществующий лид", async () => {

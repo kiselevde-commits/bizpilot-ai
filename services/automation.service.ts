@@ -15,12 +15,14 @@ import {
 } from "@/lib/validation/automation";
 import {
   HttpN8nClient,
+  getIntegrationEnabled,
   getN8nCallbackSecret,
   getN8nDispatchConfig,
   isTelegramConfigured,
   type N8nClient,
   type N8nDispatchConfig,
 } from "@/lib/integrations/n8n";
+import { validateLeadEventPayload } from "@/lib/automation/lead-event";
 import {
   LEASE_DURATION_MS,
   MAX_AUTOMATIC_ATTEMPTS,
@@ -78,6 +80,7 @@ export type StaleClaimDto = {
 
 export type AutomationStatusResult = {
   n8n: {
+    enabled: boolean;
     configured: boolean;
     callbackConfigured: boolean;
     integrationStatus: IntegrationStatus | null;
@@ -135,14 +138,6 @@ function parseEventId(id: string): string {
   }
 
   return parsed.data;
-}
-
-function asPayloadRecord(value: Prisma.JsonValue): Record<string, unknown> {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-
-  return {};
 }
 
 function logDispatcherError(message: string, details: Record<string, unknown>): void {
@@ -270,7 +265,17 @@ export async function getAutomationStatus(user: SessionUser): Promise<Automation
 
   const n8nIntegration = integrations.find((row) => row.type === "n8n") ?? null;
   const telegramIntegration = integrations.find((row) => row.type === "telegram") ?? null;
+  const n8nEnabled = getIntegrationEnabled();
   const n8nConfigured = getN8nDispatchConfig() !== null;
+  // Env gates whether n8n can be used at all; once it is enabled and configured,
+  // the stored Integration row reflects the real outcome of the last delivery.
+  // A failed delivery must be visible in the UI instead of a static "ACTIVE".
+  const n8nIntegrationStatus: IntegrationStatus =
+    n8nEnabled && n8nConfigured
+      ? n8nIntegration?.status === "ERROR"
+        ? "ERROR"
+        : "ACTIVE"
+      : "NOT_CONFIGURED";
   const telegramIntegrationStatus = telegramIntegration?.status ?? null;
   // The app doesn't send Telegram messages; a successful/failed callback is the
   // only reliable proof that n8n's Telegram credential works.
@@ -281,9 +286,10 @@ export async function getAutomationStatus(user: SessionUser): Promise<Automation
 
   return {
     n8n: {
+      enabled: n8nEnabled,
       configured: n8nConfigured,
       callbackConfigured: getN8nCallbackSecret() !== null,
-      integrationStatus: n8nConfigured ? (n8nIntegration?.status ?? null) : "NOT_CONFIGURED",
+      integrationStatus: n8nIntegrationStatus,
       lastCheckedAt: n8nIntegration?.lastCheckedAt ?? null,
     },
     telegram: {
@@ -455,6 +461,16 @@ async function processClaimedEvent(
 ): Promise<ProcessOutcome> {
   const { now, config, client } = options;
 
+  if (isEventExpired(event.createdAt, now)) {
+    await finishEvent(event.id, lockToken, {
+      status: "FAILED",
+      lastError: "Событие старше 24 часов: автоматическая отправка остановлена",
+      nextRetryAt: null,
+    });
+
+    return "failed";
+  }
+
   if (!config || !client) {
     await finishEvent(event.id, lockToken, {
       status: event.status,
@@ -466,10 +482,14 @@ async function processClaimedEvent(
     return "skipped";
   }
 
-  if (isEventExpired(event.createdAt, now)) {
+  // Legacy outbox rows (flat payload, data wrapper) are quarantined instead of
+  // being sent: no HTTP call, payload untouched, row kept for inspection/retry.
+  const validation = validateLeadEventPayload(event.payload);
+
+  if (!validation.ok) {
     await finishEvent(event.id, lockToken, {
       status: "FAILED",
-      lastError: "Событие старше 24 часов: автоматическая отправка остановлена",
+      lastError: `INCOMPATIBLE_PAYLOAD: ${validation.reason}`,
       nextRetryAt: null,
     });
 
@@ -481,7 +501,7 @@ async function processClaimedEvent(
     idempotencyKey: event.idempotencyKey,
     eventType: event.eventType,
     occurredAt: event.createdAt.toISOString(),
-    payload: asPayloadRecord(event.payload),
+    payload: validation.value as unknown as Record<string, unknown>,
   });
 
   const attempts = event.attempts + 1;
@@ -563,6 +583,12 @@ async function processClaimedEvent(
 export async function dispatchPendingEvents(
   options: DispatchOptions = {},
 ): Promise<DispatchSummary> {
+  // Feature flag is checked before claim/lease so disabled integration never
+  // touches the outbox. An explicit config (tests, jobs) bypasses the gate.
+  if (options.config === undefined && !getIntegrationEnabled()) {
+    return { claimed: 0, sent: 0, retried: 0, failed: 0, skipped: 0 };
+  }
+
   const limit = Math.min(
     Math.max(1, Math.trunc(options.limit ?? MAX_DISPATCH_BATCH)),
     MAX_DISPATCH_BATCH,

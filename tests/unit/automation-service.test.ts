@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { N8nClient, N8nDispatchConfig } from "@/lib/integrations/n8n";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  HttpN8nClient,
+  type N8nClient,
+  type N8nDispatchConfig,
+} from "@/lib/integrations/n8n";
 import type { SessionUser } from "@/lib/auth/session";
 
 vi.mock("@/lib/database/prisma", () => ({
@@ -92,11 +96,15 @@ function makeEvent(overrides: Record<string, unknown> = {}) {
     eventType: "lead.created",
     entityId: "lead-1",
     payload: {
-      title: "Test lead",
-      priority: "HIGH",
-      category: "business_automation",
-      summary: null,
+      lead: {
+        title: "Test lead",
+        status: "NEW",
+        priority: "HIGH",
+        category: "business_automation",
+      },
       url: null,
+      oldStatus: null,
+      newStatus: null,
     },
     status: "PENDING",
     idempotencyKey: "lead.created:lead-1",
@@ -126,6 +134,7 @@ function lastUpdateData(): Record<string, unknown> {
 beforeEach(() => {
   vi.clearAllMocks();
 
+  process.env.ENABLE_N8N_INTEGRATION = "false";
   process.env.N8N_WEBHOOK_URL = "";
   process.env.N8N_WEBHOOK_SECRET = "";
   process.env.N8N_CALLBACK_SECRET = "";
@@ -147,6 +156,10 @@ beforeEach(() => {
   prismaMock.automationEvent.update.mockResolvedValue(makeEvent());
   prismaMock.activityLog.create.mockResolvedValue({});
   prismaMock.integration.updateMany.mockResolvedValue({ count: 1 });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("dispatchPendingEvents", () => {
@@ -351,6 +364,133 @@ describe("dispatchPendingEvents", () => {
     expect(where.id).toBe(EVENT_ID);
     expect(typeof where.lockToken).toBe("string");
   });
+
+  it("does not claim or call HTTP when the integration flag is disabled", async () => {
+    process.env.ENABLE_N8N_INTEGRATION = "false";
+    prismaMock.$queryRaw.mockResolvedValue([makeEvent()]);
+    const client = makeClient({
+      kind: "response",
+      status: 200,
+      retryAfterSeconds: null,
+      externalEventId: null,
+    });
+
+    const summary = await dispatchPendingEvents({ client, now: NOW });
+
+    expect(summary).toEqual({
+      claimed: 0,
+      sent: 0,
+      retried: 0,
+      failed: 0,
+      skipped: 0,
+    });
+    expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
+    expect(client.sendEvent).not.toHaveBeenCalled();
+    expect(prismaMock.automationEvent.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("skips without config while the flag is on and fails after 24h", async () => {
+    process.env.ENABLE_N8N_INTEGRATION = "true";
+    prismaMock.$queryRaw.mockResolvedValueOnce([makeEvent()]).mockResolvedValueOnce([
+      makeEvent({ createdAt: new Date(NOW.getTime() - 25 * 60 * 60 * 1000) }),
+    ]);
+
+    const fresh = await dispatchPendingEvents({ now: NOW });
+
+    expect(fresh.skipped).toBe(1);
+    expect(lastUpdateData()).toMatchObject({ status: "PENDING" });
+    expect(lastUpdateData()).not.toHaveProperty("attempts");
+    expect(String(lastUpdateData().lastError)).toContain("n8n не настроен");
+
+    const expired = await dispatchPendingEvents({ now: NOW });
+
+    expect(expired.failed).toBe(1);
+    expect(lastUpdateData()).toMatchObject({ status: "FAILED", nextRetryAt: null });
+    expect(String(lastUpdateData().lastError)).toContain("24");
+  });
+
+  it("quarantines a legacy payload without HTTP or payload mutation", async () => {
+    process.env.ENABLE_N8N_INTEGRATION = "true";
+    const legacyPayload = {
+      title: "Old lead",
+      priority: "HIGH",
+      category: "business_automation",
+      summary: "Legacy summary",
+      url: null,
+    };
+    prismaMock.$queryRaw.mockResolvedValue([makeEvent({ payload: legacyPayload })]);
+    const client = makeClient({
+      kind: "response",
+      status: 200,
+      retryAfterSeconds: null,
+      externalEventId: null,
+    });
+
+    const summary = await dispatchPendingEvents({
+      client,
+      config: CONFIG,
+      now: NOW,
+    });
+
+    expect(summary.failed).toBe(1);
+    expect(client.sendEvent).not.toHaveBeenCalled();
+    expect(lastUpdateData()).toMatchObject({ status: "FAILED", nextRetryAt: null });
+    expect(String(lastUpdateData().lastError)).toContain("INCOMPATIBLE_PAYLOAD");
+    expect(lastUpdateData()).not.toHaveProperty("payload");
+    expect(legacyPayload).toEqual({
+      title: "Old lead",
+      priority: "HIGH",
+      category: "business_automation",
+      summary: "Legacy summary",
+      url: null,
+    });
+  });
+
+  it("sends a valid payload with signed HMAC headers", async () => {
+    process.env.ENABLE_N8N_INTEGRATION = "true";
+    prismaMock.$queryRaw.mockResolvedValue([makeEvent()]);
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ executionId: "exec-2" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const summary = await dispatchPendingEvents({
+      client: new HttpN8nClient(CONFIG),
+      config: CONFIG,
+      now: NOW,
+    });
+
+    expect(summary.sent).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchMock.mock.calls[0] as [
+      string,
+      { headers: Record<string, string>; body: string },
+    ];
+    expect(url).toBe(CONFIG.webhookUrl);
+    expect(init.headers["x-bizpilot-signature"]).toMatch(/^[a-f0-9]{64}$/);
+    expect(init.headers["x-bizpilot-timestamp"]).toMatch(/^\d+$/);
+
+    const body = JSON.parse(init.body) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      eventId: EVENT_ID,
+      eventType: "lead.created",
+      idempotencyKey: "lead.created:lead-1",
+      lead: {
+        title: "Test lead",
+        status: "NEW",
+        priority: "HIGH",
+        category: "business_automation",
+      },
+      url: null,
+      oldStatus: null,
+      newStatus: null,
+    });
+    expect(body).not.toHaveProperty("data");
+  });
 });
 
 describe("automation role checks", () => {
@@ -390,6 +530,7 @@ describe("automation role checks", () => {
   });
 
   it("builds full status counts and stale claims", async () => {
+    process.env.ENABLE_N8N_INTEGRATION = "true";
     process.env.N8N_WEBHOOK_URL = "http://n8n.test/webhook/lead-created";
     process.env.N8N_WEBHOOK_SECRET = "webhook-secret";
 
@@ -423,9 +564,50 @@ describe("automation role checks", () => {
       FAILED: 0,
     });
     expect(status.n8n.integrationStatus).toBe("ACTIVE");
+    expect(status.n8n.enabled).toBe(true);
+    expect(status.n8n.configured).toBe(true);
     expect(status.telegram.configured).toBe(true);
     expect(status.telegram.integrationStatus).toBe("ACTIVE");
     expect(status.staleClaims).toHaveLength(1);
+  });
+
+  it("reports ERROR when the stored n8n integration failed the last delivery", async () => {
+    process.env.ENABLE_N8N_INTEGRATION = "true";
+    process.env.N8N_WEBHOOK_URL = "http://n8n.test/webhook/lead-created";
+    process.env.N8N_WEBHOOK_SECRET = "webhook-secret";
+
+    prismaMock.automationEvent.groupBy.mockResolvedValue([]);
+    prismaMock.automationEvent.count.mockResolvedValue(0);
+    prismaMock.automationEvent.findFirst.mockResolvedValue(null);
+    prismaMock.integration.findMany.mockResolvedValue([
+      { type: "n8n", status: "ERROR", lastCheckedAt: NOW },
+    ]);
+    prismaMock.$queryRaw.mockResolvedValue([]);
+
+    const status = await getAutomationStatus(adminUser);
+
+    expect(status.n8n.enabled).toBe(true);
+    expect(status.n8n.configured).toBe(true);
+    expect(status.n8n.integrationStatus).toBe("ERROR");
+    expect(status.n8n.lastCheckedAt).toEqual(NOW);
+  });
+
+  it("reports the n8n integration as not configured while it is disabled", async () => {
+    process.env.ENABLE_N8N_INTEGRATION = "false";
+    process.env.N8N_WEBHOOK_URL = "http://n8n.test/webhook/lead-created";
+    process.env.N8N_WEBHOOK_SECRET = "webhook-secret";
+
+    prismaMock.automationEvent.groupBy.mockResolvedValue([]);
+    prismaMock.automationEvent.count.mockResolvedValue(0);
+    prismaMock.automationEvent.findFirst.mockResolvedValue(null);
+    prismaMock.integration.findMany.mockResolvedValue([]);
+    prismaMock.$queryRaw.mockResolvedValue([]);
+
+    const status = await getAutomationStatus(adminUser);
+
+    expect(status.n8n.enabled).toBe(false);
+    expect(status.n8n.configured).toBe(true);
+    expect(status.n8n.integrationStatus).toBe("NOT_CONFIGURED");
   });
 });
 

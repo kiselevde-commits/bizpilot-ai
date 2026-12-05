@@ -57,16 +57,60 @@ function isAutomationStatus(
   );
 }
 
-function readPayloadTitle(payload: unknown): string {
-  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-    const title = (payload as Record<string, unknown>).title;
+type PayloadLeadView = {
+  title: string;
+  status: string | null;
+  priority: string | null;
+  category: string | null;
+};
 
-    if (typeof title === "string" && title.trim().length > 0) {
-      return title;
-    }
+function readPayloadLead(payload: unknown): PayloadLeadView {
+  const fallback: PayloadLeadView = {
+    title: "Событие заявки",
+    status: null,
+    priority: null,
+    category: null,
+  };
+
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return fallback;
   }
 
-  return "Событие заявки";
+  const record = payload as Record<string, unknown>;
+  const lead = record.lead;
+
+  if (lead && typeof lead === "object" && !Array.isArray(lead)) {
+    const leadRecord = lead as Record<string, unknown>;
+    const title = leadRecord.title;
+
+    return {
+      title: typeof title === "string" && title.trim().length > 0 ? title : fallback.title,
+      status: typeof leadRecord.status === "string" ? leadRecord.status : null,
+      priority: typeof leadRecord.priority === "string" ? leadRecord.priority : null,
+      category: typeof leadRecord.category === "string" ? leadRecord.category : null,
+    };
+  }
+
+  // Legacy flat rows stay readable in the history. Sending this shape is not allowed.
+  const legacyTitle = record.title;
+
+  return {
+    ...fallback,
+    title:
+      typeof legacyTitle === "string" && legacyTitle.trim().length > 0
+        ? legacyTitle
+        : fallback.title,
+  };
+}
+
+function readPayloadTitle(payload: unknown): string {
+  return readPayloadLead(payload).title;
+}
+
+function readPayloadMeta(payload: unknown): string {
+  const lead = readPayloadLead(payload);
+
+  return [lead.status, lead.priority, lead.category].filter(Boolean).join(" · ");
 }
 
 export default async function SettingsPage({
@@ -197,7 +241,12 @@ export default async function SettingsPage({
         <>
           <AutomationOverview status={automationStatus} />
           <StaleClaimsAlert staleClaims={automationStatus.staleClaims} />
-          <EventsCard events={events} statusFilter={statusFilter} canRetry={canView} />
+          <EventsCard
+            events={events}
+            statusFilter={statusFilter}
+            canRetry={canView}
+            enabled={automationStatus.n8n.enabled}
+          />
         </>
       ) : null}
 
@@ -273,6 +322,26 @@ function InfoLine({
   );
 }
 
+function describeN8nIntegration(n8n: AutomationStatusResult["n8n"]): string {
+  if (!n8n.enabled) {
+    return "Интеграция выключена (ENABLE_N8N_INTEGRATION=false)";
+  }
+
+  if (!n8n.configured) {
+    return "Конфигурация неполная: не задан N8N_WEBHOOK_URL/N8N_WEBHOOK_SECRET";
+  }
+
+  if (!n8n.callbackConfigured) {
+    return "Callback-секрет не настроен или совпадает с N8N_WEBHOOK_SECRET";
+  }
+
+  if (n8n.integrationStatus === "ERROR") {
+    return "Ошибка последней отправки: n8n не подтвердил доставку";
+  }
+
+  return "Интеграция активна";
+}
+
 function AutomationOverview({ status }: { status: AutomationStatusResult }) {
   return (
     <div className="space-y-4">
@@ -280,14 +349,11 @@ function AutomationOverview({ status }: { status: AutomationStatusResult }) {
         <IntegrationCard
           title="n8n"
           kind="env"
+          enabled={status.n8n.enabled}
           configured={status.n8n.configured}
           integrationStatus={status.n8n.integrationStatus}
           lastCheckedAt={status.n8n.lastCheckedAt}
-          details={
-            status.n8n.callbackConfigured
-              ? "Callback-секрет настроен"
-              : "Callback-секрет не настроен"
-          }
+          details={describeN8nIntegration(status.n8n)}
         />
         <IntegrationCard
           title="Telegram"
@@ -365,6 +431,7 @@ function PolicyItem({ label, value }: { label: string; value: string }) {
 function IntegrationCard({
   title,
   kind,
+  enabled,
   configured,
   integrationStatus,
   lastCheckedAt,
@@ -372,6 +439,7 @@ function IntegrationCard({
 }: {
   title: string;
   kind: "env" | "callback";
+  enabled?: boolean;
   configured: boolean;
   integrationStatus: string | null;
   lastCheckedAt: Date | null;
@@ -408,9 +476,11 @@ function IntegrationCard({
           </p>
           <p className="mt-0.5 font-medium text-ink">
             {kind === "env"
-              ? configured
-                ? "настроены"
-                : "не настроены"
+              ? enabled === false
+                ? "интеграция выключена"
+                : configured
+                  ? "настроены"
+                  : "не настроены"
               : integrationStatus && integrationStatus !== "NOT_CONFIGURED"
                 ? "подтверждена callback"
                 : "нет подтверждения"}
@@ -462,10 +532,12 @@ function EventsCard({
   events,
   statusFilter,
   canRetry,
+  enabled,
 }: {
   events: AutomationEventListResult;
   statusFilter: string | undefined;
   canRetry: boolean;
+  enabled: boolean;
 }) {
   return (
     <Card className="overflow-hidden">
@@ -508,7 +580,9 @@ function EventsCard({
             </span>
             <p className="text-[14px] font-semibold">Событий пока нет</p>
             <p className="max-w-sm text-[12px] text-muted-foreground">
-              Создайте заявку — событие автоматизации появится в этом журнале.
+              {enabled
+                ? "Создайте заявку — событие автоматизации появится в этом журнале."
+                : "Интеграция выключена. Новые события не создаются, пока ENABLE_N8N_INTEGRATION=false."}
             </p>
           </div>
         ) : (
@@ -537,6 +611,11 @@ function EventsCard({
                         >
                           {readPayloadTitle(event.payload)}
                         </Link>
+                        {readPayloadMeta(event.payload) ? (
+                          <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                            {readPayloadMeta(event.payload)}
+                          </p>
+                        ) : null}
                         <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
                           {event.idempotencyKey}
                         </p>
@@ -589,6 +668,11 @@ function EventsCard({
                     </Link>
                     <StatusBadge kind="automation" value={event.status} />
                   </div>
+                  {readPayloadMeta(event.payload) ? (
+                    <p className="mt-1 truncate text-[11px] text-muted-foreground">
+                      {readPayloadMeta(event.payload)}
+                    </p>
+                  ) : null}
                   <p className="mt-1 truncate font-mono text-[10px] text-muted-foreground">
                     {event.idempotencyKey}
                   </p>

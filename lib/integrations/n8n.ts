@@ -68,6 +68,14 @@ function readTimeoutMs(value: string | null): number {
 }
 
 /**
+ * Single read point for the n8n integration feature flag. Callers must not
+ * duplicate this env check: keep one source of truth.
+ */
+export function getIntegrationEnabled(env: EnvLike = process.env): boolean {
+  return env.ENABLE_N8N_INTEGRATION?.trim() === "true";
+}
+
+/**
  * Returns null when the outbox cannot be dispatched. This is expected when n8n
  * is intentionally disabled: the CRM keeps working and events stay in PostgreSQL.
  */
@@ -176,12 +184,13 @@ export class HttpN8nClient implements N8nClient {
 
   async sendEvent(input: N8nSendInput): Promise<N8nSendResult> {
     const timestamp = currentTimestampSeconds();
+    // Payload goes flat, without the legacy `data` wrapper; the shape must match workflow BRIEF-2.
     const rawBody = JSON.stringify({
       eventId: input.eventId,
       eventType: input.eventType,
       idempotencyKey: input.idempotencyKey,
       occurredAt: input.occurredAt,
-      data: input.payload,
+      ...input.payload,
     });
     const signature = computeHmacSignature(this.config.webhookSecret, timestamp, rawBody);
 
@@ -199,7 +208,6 @@ export class HttpN8nClient implements N8nClient {
           "content-type": "application/json",
           "x-bizpilot-signature": signature,
           "x-bizpilot-timestamp": timestamp,
-          "x-bizpilot-event-id": input.idempotencyKey,
         },
         body: rawBody,
         signal: controller.signal,

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionUser } from "@/lib/auth/session";
 
 vi.mock("@/lib/database/prisma", () => ({
@@ -172,6 +172,10 @@ function expectNoTaskWrites(): void {
 }
 
 beforeEach(() => {
+  // The integration flag gates lead outbox events. It is on by default here so
+  // the existing `not.toHaveBeenCalled()` assertions still prove the gate: they
+  // must fail when a validation error happens with the flag enabled.
+  vi.stubEnv("ENABLE_N8N_INTEGRATION", "true");
   vi.clearAllMocks();
 
   prismaMock.$transaction.mockImplementation(async (arg: unknown) => {
@@ -228,6 +232,10 @@ beforeEach(() => {
   prismaMock.automationEvent.create.mockResolvedValue({});
 });
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe("Lead Workspace relation checks", () => {
   it("creates a Lead with a Contact from the same Workspace", async () => {
     const lead = await createLead(userA, {
@@ -247,6 +255,83 @@ describe("Lead Workspace relation checks", () => {
     });
     expect(prismaMock.activityLog.create).toHaveBeenCalledTimes(1);
     expect(prismaMock.automationEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not queue an automation event when the integration flag is off", async () => {
+    vi.stubEnv("ENABLE_N8N_INTEGRATION", "false");
+
+    await createLead(userA, {
+      title: "New lead",
+      message: "Message",
+      contactId: CONTACT_A,
+    });
+
+    // The activity log still proves the write happened: only the event gate is off.
+    expect(prismaMock.activityLog.create).toHaveBeenCalledTimes(1);
+    expect(prismaMock.automationEvent.create).not.toHaveBeenCalled();
+  });
+
+  it("stores only the contracted lead event payload, without the legacy data wrapper", async () => {
+    await createLead(userA, {
+      title: "New lead",
+      message: "Message",
+      contactId: CONTACT_A,
+    });
+
+    const call = prismaMock.automationEvent.create.mock.calls[0]?.[0] as {
+      data: Record<string, unknown>;
+    };
+    expect(call.data.eventType).toBe("lead.created");
+    expect(call.data.idempotencyKey).toBe(`lead.created:${LEAD_A}`);
+
+    const payload = call.data.payload as Record<string, unknown>;
+    expect(payload).not.toHaveProperty("data");
+    expect(Object.keys(payload).sort()).toEqual(
+      ["lead", "newStatus", "oldStatus", "url"].sort(),
+    );
+    expect(payload).toMatchObject({
+      lead: {
+        title: "New lead",
+        status: "NEW",
+        priority: "MEDIUM",
+        category: "other",
+      },
+      oldStatus: null,
+      newStatus: null,
+    });
+    expect(payload.lead).not.toHaveProperty("id");
+    expect(payload).not.toHaveProperty("workspaceId");
+    expect(payload).not.toHaveProperty("actor");
+    expect(payload).not.toHaveProperty("changedFields");
+    expect(payload).not.toHaveProperty("leadScore");
+    expect(payload).not.toHaveProperty("summary");
+  });
+
+  it("reports the status transition without changed fields in the payload", async () => {
+    await updateLead(userA, LEAD_A, { title: "Обновлённый заголовок", status: "QUALIFIED" });
+
+    expect(prismaMock.automationEvent.create).toHaveBeenCalledTimes(1);
+
+    const call = prismaMock.automationEvent.create.mock.calls[0]?.[0] as {
+      data: Record<string, unknown>;
+    };
+
+    expect(call.data.eventType).toBe("lead.status_changed");
+    expect(call.data.idempotencyKey).toMatch(/^lead\.status_changed:lead-a:/);
+
+    const payload = call.data.payload as Record<string, unknown>;
+    expect(Object.keys(payload).sort()).toEqual(
+      ["lead", "newStatus", "oldStatus", "url"].sort(),
+    );
+    expect(payload.oldStatus).toBe("NEW");
+    expect(payload.newStatus).toBe("QUALIFIED");
+    expect(payload.lead).toMatchObject({
+      title: "Обновлённый заголовок",
+      status: "QUALIFIED",
+      category: "other",
+    });
+    expect(payload).not.toHaveProperty("changedFields");
+    expect(payload.lead).not.toHaveProperty("id");
   });
 
   it("rejects a Contact from another Workspace on create", async () => {

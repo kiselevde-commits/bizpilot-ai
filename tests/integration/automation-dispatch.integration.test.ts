@@ -12,7 +12,7 @@ import {
 } from "../helpers/test-fixtures";
 import { dispatchPendingEvents, getAutomationStatus } from "@/services/automation.service";
 import type { N8nClient, N8nDispatchConfig } from "@/lib/integrations/n8n";
-import type { AutomationEvent } from "@prisma/client";
+import type { AutomationEvent, Prisma } from "@prisma/client";
 import type { SessionUser } from "@/lib/auth/session";
 
 /**
@@ -50,23 +50,28 @@ function makeClient(): { client: N8nClient; sendEvent: ReturnType<typeof vi.fn> 
 }
 
 async function createEvent(
-  overrides: Partial<Omit<AutomationEvent, "payload">> = {},
+  overrides: Partial<Omit<AutomationEvent, "payload">> & { payload?: Prisma.InputJsonValue } = {},
 ): Promise<AutomationEvent> {
+  const { payload, ...rest } = overrides;
   const event = await prisma.automationEvent.create({
     data: {
       workspaceId,
       eventType: "lead.created",
       entityId: `test-lead-${randomUUID()}`,
-      payload: {
-        title: "Integration test lead",
-        priority: "HIGH",
-        category: "business_automation",
-        summary: null,
+      payload: payload ?? {
+        lead: {
+          title: "Integration test lead",
+          status: "NEW",
+          priority: "HIGH",
+          category: "business_automation",
+        },
         url: null,
+        oldStatus: null,
+        newStatus: null,
       },
       status: "PENDING",
       idempotencyKey: `test-automation-${randomUUID()}`,
-      ...overrides,
+      ...rest,
     },
   });
 
@@ -254,6 +259,33 @@ describe("outbox dispatcher against PostgreSQL", () => {
     expect(stored.lastError).toContain("24");
   });
 
+  it("quarantines a legacy payload without calling n8n and keeps the stored payload", async () => {
+    const legacyPayload = {
+      title: "Legacy integration lead",
+      priority: "HIGH",
+      category: "business_automation",
+      summary: null,
+      url: null,
+    };
+    const event = await createEvent({ payload: legacyPayload });
+    const { client, sendEvent } = makeClient();
+
+    const summary = await dispatchPendingEvents({
+      client,
+      config: CONFIG,
+      eventId: event.id,
+    });
+    const stored = await prisma.automationEvent.findUniqueOrThrow({
+      where: { id: event.id },
+    });
+
+    expect(summary).toMatchObject({ claimed: 1, failed: 1 });
+    expect(sendEvent).not.toHaveBeenCalled();
+    expect(stored.status).toBe("FAILED");
+    expect(stored.lastError).toContain("INCOMPATIBLE_PAYLOAD");
+    expect(stored.payload).toEqual(legacyPayload);
+  });
+
   it("scopes stale CLAIMED rows to the current workspace", async () => {
     const eventA = await createEvent({ status: "SENT" });
 
@@ -267,7 +299,17 @@ describe("outbox dispatcher against PostgreSQL", () => {
         workspaceId: workspaceB.id,
         eventType: "lead.created",
         entityId: `test-lead-${randomUUID()}`,
-        payload: { title: "Workspace B" },
+        payload: {
+          lead: {
+            title: "Workspace B",
+            status: "NEW",
+            priority: "MEDIUM",
+            category: "other",
+          },
+          url: null,
+          oldStatus: null,
+          newStatus: null,
+        },
         status: "SENT",
         idempotencyKey: `test-automation-b-${randomUUID()}`,
       },

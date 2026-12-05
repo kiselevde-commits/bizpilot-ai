@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/database/prisma";
 import { AppError } from "@/lib/errors";
@@ -11,9 +12,14 @@ import {
   CUSTOMER_TYPES,
 } from "@/lib/constants";
 import {
-  buildLeadCreatedEventPayload,
+  buildLeadEventPayload,
   buildLeadCreatedIdempotencyKey,
+  buildLeadUpdatedIdempotencyKey,
+  buildLeadStatusChangedIdempotencyKey,
+  shouldEmitLeadEvents,
   LEAD_CREATED_EVENT_TYPE,
+  LEAD_UPDATED_EVENT_TYPE,
+  LEAD_STATUS_CHANGED_EVENT_TYPE,
 } from "@/lib/automation/lead-event";
 import { queueAutomationDispatch } from "@/services/automation.service";
 import { assertLeadRelationsInWorkspace } from "@/services/workspace-relations.service";
@@ -188,6 +194,46 @@ export async function getLead(user: SessionUser, id: string): Promise<Lead | nul
   };
 }
 
+type LeadOutboxEventInput = {
+  tx: Prisma.TransactionClient;
+  workspaceId: string;
+  eventType: string;
+  entityId: string;
+  payload: Record<string, unknown>;
+  idempotencyKey: string;
+};
+
+/**
+ * Outbox: the event is committed together with the Lead. If this insert fails,
+ * the whole transaction rolls back and no partial Lead exists.
+ */
+async function emitLeadOutboxEvent(input: LeadOutboxEventInput): Promise<void> {
+  await input.tx.automationEvent.create({
+    data: {
+      workspaceId: input.workspaceId,
+      eventType: input.eventType,
+      entityId: input.entityId,
+      payload: input.payload as unknown as Prisma.InputJsonValue,
+      status: "PENDING",
+      idempotencyKey: input.idempotencyKey,
+    },
+  });
+}
+
+/** Fields compared on update to decide whether a lead event is worth emitting. */
+const TRACKED_LEAD_FIELDS = [
+  "title",
+  "message",
+  "source",
+  "status",
+  "priority",
+  "category",
+  "intent",
+  "customerType",
+  "contactId",
+  "assignedToId",
+] as const;
+
 export type LeadCreateInput = {
   title: string;
   message: string;
@@ -280,27 +326,27 @@ export async function createLead(user: SessionUser, input: LeadCreateInput): Pro
       },
     });
 
-    // Outbox: the event is committed together with the Lead. If this insert
-    // fails, the whole transaction rolls back and no partial Lead exists.
-    await tx.automationEvent.create({
-      data: {
+    if (shouldEmitLeadEvents()) {
+      await emitLeadOutboxEvent({
+        tx,
         workspaceId: user.workspaceId,
         eventType: LEAD_CREATED_EVENT_TYPE,
         entityId: created.id,
-        payload: buildLeadCreatedEventPayload(
-          {
-            leadId: created.id,
+        payload: buildLeadEventPayload({
+          lead: {
             title: created.title,
+            status: created.status,
             priority: created.priority,
             category: created.category,
-            summary: created.summary,
           },
-          process.env.APP_BASE_URL,
-        ) as unknown as Prisma.InputJsonValue,
-        status: "PENDING",
+          leadId: created.id,
+          oldStatus: null,
+          newStatus: null,
+          appBaseUrl: process.env.APP_BASE_URL,
+        }) as unknown as Record<string, unknown>,
         idempotencyKey: buildLeadCreatedIdempotencyKey(created.id),
-      },
-    });
+      });
+    }
 
     return created;
   });
@@ -362,7 +408,7 @@ export async function updateLead(
         : existing.customerType
       : existing.customerType;
 
-  return prisma.$transaction(async (tx) => {
+  const updatedLead = await prisma.$transaction(async (tx) => {
     await assertLeadRelationsInWorkspace(tx, user.workspaceId, input);
 
     const updated = await tx.lead.update({
@@ -403,8 +449,50 @@ export async function updateLead(
       },
     });
 
+    const changedFields: string[] = [];
+
+    for (const field of TRACKED_LEAD_FIELDS) {
+      if (updated[field] !== existing[field]) {
+        changedFields.push(field);
+      }
+    }
+
+    // An empty diff means the request changed nothing: do not emit an event.
+    if (changedFields.length > 0 && shouldEmitLeadEvents()) {
+      const statusChanged = changedFields.includes("status");
+      // Spec draft said "<cuid>"; the codebase has no cuid dependency, so a UUID v4 segment is used. Uniqueness per attempt is what the contract needs.
+      const unique = randomUUID();
+
+      await emitLeadOutboxEvent({
+        tx,
+        workspaceId: user.workspaceId,
+        eventType: statusChanged ? LEAD_STATUS_CHANGED_EVENT_TYPE : LEAD_UPDATED_EVENT_TYPE,
+        entityId: updated.id,
+        payload: buildLeadEventPayload({
+          lead: {
+            title: updated.title,
+            status: updated.status,
+            priority: updated.priority,
+            category: updated.category,
+          },
+          leadId: updated.id,
+          oldStatus: statusChanged ? existing.status : null,
+          newStatus: statusChanged ? updated.status : null,
+          appBaseUrl: process.env.APP_BASE_URL,
+        }) as unknown as Record<string, unknown>,
+        idempotencyKey: statusChanged
+          ? buildLeadStatusChangedIdempotencyKey(id, unique)
+          : buildLeadUpdatedIdempotencyKey(id, unique),
+      });
+    }
+
     return updated;
   });
+
+  // Best-effort accelerator only. Reliability is guaranteed by the PENDING row.
+  queueAutomationDispatch();
+
+  return updatedLead;
 }
 
 export async function deleteLead(user: SessionUser, id: string): Promise<void> {

@@ -460,7 +460,6 @@ export class AIService {
     lead: {
       priority: string;
       category: string | null;
-      summary: string | null;
     },
   ): Promise<void> {
     try {
@@ -484,6 +483,24 @@ export class AIService {
           ? (event.payload as Prisma.JsonObject)
           : {};
 
+      const currentLead = currentPayload.lead;
+
+      // Legacy flat payloads are left untouched: the dispatcher quarantines them.
+      if (!currentLead || typeof currentLead !== "object" || Array.isArray(currentLead)) {
+        return;
+      }
+
+      const nextLead: Prisma.JsonObject = {
+        ...(currentLead as Prisma.JsonObject),
+        priority: lead.priority,
+      };
+
+      // The payload contract has no nullable category; keep the existing value
+      // instead of writing null.
+      if (lead.category !== null) {
+        nextLead.category = lead.category;
+      }
+
       await prisma.automationEvent.updateMany({
         where: {
           id: event.id,
@@ -494,9 +511,7 @@ export class AIService {
         data: {
           payload: {
             ...currentPayload,
-            priority: lead.priority,
-            category: lead.category,
-            summary: lead.summary,
+            lead: nextLead,
           } as unknown as Prisma.InputJsonValue,
         },
       });
