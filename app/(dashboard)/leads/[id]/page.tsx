@@ -7,6 +7,7 @@ import {
   CheckSquare,
   Clock3,
   Edit3,
+  Gauge,
   Inbox,
   MessageSquareText,
   Plus,
@@ -27,6 +28,8 @@ import {
   PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   formatDateTime,
+  humanizeBreakdownKey,
+  parseScoreBreakdown,
 } from "@/lib/utils/labels";
 
 type LeadDetail = {
@@ -38,6 +41,7 @@ type LeadDetail = {
   source: string | null;
   summary: string | null;
   leadScore: number | null;
+  scoreBreakdown: unknown;
   category: string | null;
   intent: string | null;
   contactId: string | null;
@@ -65,6 +69,10 @@ export default async function LeadDetailPage({
   if (!lead) {
     notFound();
   }
+
+  // Read-only projection of the denormalized Lead.scoreBreakdown: invalid
+  // entries are dropped by the shared helper, never clamped or invented here.
+  const breakdown = parseScoreBreakdown(lead.scoreBreakdown);
 
   return (
     <div className="space-y-5">
@@ -266,6 +274,38 @@ export default async function LeadDetailPage({
                   </span>
                 </div>
               </div>
+
+              {breakdown.length > 0 ? (
+                <div className="mt-4 border-t border-border/70 pt-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+                      <Gauge className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                      Разбивка оценки
+                    </p>
+                    <span className="text-[11px] text-muted-foreground">0–100</span>
+                  </div>
+                  <dl className="mt-3 grid gap-2.5 sm:grid-cols-2">
+                    {breakdown.map((entry) => (
+                      <div key={entry.key} data-testid="lead-score-breakdown">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <dt className="truncate text-[11px] text-muted-foreground">
+                            {humanizeBreakdownKey(entry.key)}
+                          </dt>
+                          <dd className="text-[11px] font-semibold tabular-nums text-ink">
+                            {entry.value}
+                          </dd>
+                        </div>
+                        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full rounded-full bg-brand-gradient"
+                            style={{ width: `${entry.value}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              ) : null}
             </CardContent>
           </Card>
 

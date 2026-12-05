@@ -182,3 +182,71 @@ export function formatDateTimeLocalInput(value: Date | string): string {
 
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+
+/** Maximum number of breakdown keys rendered in the UI. */
+export const MAX_SCORE_BREAKDOWN_ENTRIES = 10;
+
+/** Russian labels for the scoreBreakdown keys produced by the AI schema. */
+export const SCORE_BREAKDOWN_LABELS: Record<string, string> = {
+  relevance: "Релевантность",
+  urgency: "Срочность",
+  budget: "Бюджет",
+  fit: "Соответствие ICP",
+  authority: "ЛПР",
+  clarity: "Ясность запроса",
+  intent: "Намерение",
+  timeline: "Сроки",
+  size: "Масштаб",
+  need: "Потребность",
+};
+
+export type ScoreBreakdownEntry = { key: string; value: number };
+
+/**
+ * Reads a persisted `scoreBreakdown` JSON value for display.
+ *
+ * Storage is untrusted for rendering purposes: values may come from an older
+ * schema, a manual edit or an AI response that was applied before validation.
+ * Non-objects, non-finite numbers, negatives and values above 100 are dropped
+ * instead of being clamped, so the UI never shows a bar it cannot justify. Keys
+ * are truncated to 10 entries to keep the card compact.
+ */
+export function parseScoreBreakdown(raw: unknown): ScoreBreakdownEntry[] {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return [];
+  }
+
+  const entries: ScoreBreakdownEntry[] = [];
+
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const trimmedKey = key.trim();
+
+    if (trimmedKey.length === 0) {
+      continue;
+    }
+
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) {
+      continue;
+    }
+
+    entries.push({ key: trimmedKey, value });
+
+    if (entries.length >= MAX_SCORE_BREAKDOWN_ENTRIES) {
+      break;
+    }
+  }
+
+  return entries;
+}
+
+/** Display label for a breakdown key; unknown keys are humanized. */
+export function humanizeBreakdownKey(key: string): string {
+  const mapped = SCORE_BREAKDOWN_LABELS[key.trim().toLowerCase()];
+  if (mapped) return mapped;
+
+  const normalized = key.replace(/[_-]+/g, " ").trim();
+
+  return normalized.length > 0
+    ? normalized.charAt(0).toUpperCase() + normalized.slice(1)
+    : "Фактор";
+}

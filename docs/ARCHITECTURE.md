@@ -796,7 +796,7 @@ UI `/ai-assistant` при `configured: false` показывает состоя�
 
 ### 10.7. AI History
 
-`AIAnalysis` хранит provider, model, status, resultJson, tokens, durationMs, errorMessage, promptHash, leadId, createdAt. Полный prompt и rawResponse не хранятся. `GET /api/ai/history?leadId=` возвращает историю с Workspace scope и пагинацией.
+`AIAnalysis` хранит provider, model, status, resultJson, tokens, durationMs, errorMessage, promptHash, leadId, createdAt. Полный prompt и rawResponse не хранятся. `GET /api/ai/history?leadId=` возвращает историю с Workspace scope и пагинацией; `resultJson` в ответ не входит — API отдаёт только метаданные попытки, хотя результаты анализов по-прежнему хранятся в БД.
 
 ## 11. Automation: n8n, HMAC, Telegram
 
@@ -1156,7 +1156,7 @@ CI не вызывает реальный LLM. Docker job использует �
 7. Session maxAge 8 часов — ТЗ не задаёт.
 8. `GET /api/ai/health` возвращает минимальный `{ status: "ok", configured: boolean }`, без provider/model/секретов; `configured` вычисляется после `trim()` по тем же правилам, что runtime.
 9. `Lead.message` ограничен 20 000 символов в Zod (body limit 256 KB — не то же самое, что контекст LLM).
-10. `scoreBreakdown` хранится как JSON с ключами AI-схемы; отображение — 5 прогресс-баров.
+10. `scoreBreakdown` хранится как JSON с ключами AI-схемы: до 10 ключей (≤100 символов), значения — целые 0–100. Отображение — прогресс-бары в панели результата анализа по имеющимся ключам; карточка лида показывает разбивку из денормализованного `Lead.scoreBreakdown` (`lib/utils/labels.ts`: `parseScoreBreakdown` отбрасывает нечисловые/отрицательные/больше 100 значения и ограничивает список 10 ключами, `humanizeBreakdownKey` даёт подпись). Если валидных ключей нет, блок «Разбивка оценки» не рендерится.
 11. Строгий граф переходов Lead/Task status не задан. MVP валидирует enum и не позволяет AI менять `status`; если нужен строгий граф — требуется согласование.
 12. **n8n_processed FAILED vs manual retry — решено на этапе 4.** Основной механизм остаётся `INSERT ... ON CONFLICT DO NOTHING RETURNING` (ТЗ 24.12). После конфликта workflow читает статус и только для `FAILED` выполняет атомарный `UPDATE ... WHERE status='FAILED'` (reclaim) перед повторной отправкой. `SENT` и `CLAIMED` не переотправляются автоматически; `CLAIMED` старше 15 минут требует ручной сверки. Это сохраняет требование 24.12 и делает ручной retry (24.13) рабочим. Проверено unit/integration-тестами и SQL-тестами на реальном PostgreSQL; runtime n8n — BLOCKED.
 13. **Время последней попытки в UI.** Отдельное поле `lastAttemptAt` не добавлялось: `AutomationEvent.updatedAt` обновляется при claim/retry/смене статуса и отображается как «время последней попытки». Это не меняет схему ТЗ.
