@@ -72,7 +72,7 @@ test.describe("MANAGER — матрица доступа", () => {
   });
 
   /**
-   * Automation retry вЂ” role matrix (source of truth: `lib/auth/roles.ts`).
+   * Automation retry — role matrix (source of truth: `lib/auth/roles.ts`).
    *
    * `AUTOMATION_ROLES = ["ADMIN", "MANAGER"]` and the guard
    * (`requireAutomationRole` in `services/automation.service.ts`) runs *before*
@@ -145,7 +145,7 @@ test.describe("MANAGER — матрица доступа", () => {
       const event = (body.data as { event?: { id?: string; status?: string } }).event;
 
       expect(event?.id).toBe(createdId);
-      // The service moves FAILED в†’ RETRYING and resets attempts to 0.
+      // The service moves FAILED → RETRYING and resets attempts to 0.
       expect(["RETRYING", "SENT", "FAILED"]).toContain(event?.status ?? "");
     } finally {
       await deleteFailedEventFixture(createdId);

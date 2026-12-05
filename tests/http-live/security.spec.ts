@@ -145,8 +145,8 @@ test.beforeAll(async ({}, testInfo) => {
   expect(BASE_URL, "live suite must not use port 3000").not.toMatch(/:3000$/);
 });
 
-test.describe("A. Р В РЎСљР В Р’ВµР В Р’В°Р РЋРЎвЂњР РЋРІР‚С™Р В Р’ВµР В Р вЂ¦Р РЋРІР‚С™Р В РЎвЂР РЋРІР‚С›Р В РЎвЂР РЋРІР‚В Р В РЎвЂР РЋР вЂљР В РЎвЂўР В Р вЂ Р В Р’В°Р В Р вЂ¦Р В Р вЂ¦Р РЋРІР‚в„–Р В Р’Вµ Р В Р’В·Р В Р’В°Р В РЎвЂ”Р РЋР вЂљР В РЎвЂўР РЋР С“Р РЋРІР‚в„–", () => {
-  test("GET /api/leads Р В Р’В±Р В Р’ВµР В Р’В· cookies Р Р†РІР‚В РІР‚в„ў 401 UNAUTHORIZED Р В Р’В±Р В Р’ВµР В Р’В· Р РЋРЎвЂњР РЋРІР‚С™Р В Р’ВµР РЋРІР‚РЋР В Р’ВµР В РЎвЂќ", async ({}, testInfo) => {
+test.describe("A. Неаутентифицированные запросы", () => {
+  test("GET /api/leads без cookies → 401 UNAUTHORIZED без утечек", async ({}, testInfo) => {
     const anon = await anonymousContext();
 
     try {
@@ -167,7 +167,7 @@ test.describe("A. Р В РЎСљР В Р’ВµР В Р’В°Р РЋРЎ
     }
   });
 
-  test("GET /api/proposals Р В Р’В±Р В Р’ВµР В Р’В· cookies Р Р†РІР‚В РІР‚в„ў 401 UNAUTHORIZED", async ({}, testInfo) => {
+  test("GET /api/proposals без cookies → 401 UNAUTHORIZED", async ({}, testInfo) => {
     const anon = await anonymousContext();
 
     try {
@@ -183,7 +183,7 @@ test.describe("A. Р В РЎСљР В Р’ВµР В Р’В°Р РЋРЎ
     }
   });
 
-  test("POST /api/proposals Р В Р’В±Р В Р’ВµР В Р’В· cookies Р В РЎвЂ Р В Р’В±Р В Р’ВµР В Р’В· Origin Р Р†РІР‚В РІР‚в„ў 401 (Р РЋР вЂљР В Р’В°Р В Р вЂ¦Р РЋР Р‰Р РЋРІвЂљВ¬Р В Р’Вµ CSRF)", async ({}, testInfo) => {
+  test("POST /api/proposals без cookies и без Origin → 401 (раньше CSRF)", async ({}, testInfo) => {
     const anon = await anonymousContext();
 
     try {
@@ -202,7 +202,7 @@ test.describe("A. Р В РЎСљР В Р’ВµР В Р’В°Р РЋРЎ
     }
   });
 
-  test("GET /api/orders Р В Р’В±Р В Р’ВµР В Р’В· cookies Р Р†РІР‚В РІР‚в„ў 401", async ({}, testInfo) => {
+  test("GET /api/orders без cookies → 401", async ({}, testInfo) => {
     const anon = await anonymousContext();
 
     try {
@@ -218,8 +218,8 @@ test.describe("A. Р В РЎСљР В Р’ВµР В Р’В°Р РЋРЎ
   });
 });
 
-test.describe("A2. CSRF / Origin Р В РўвЂР В Р’В»Р РЋР РЏ Р В РЎВР РЋРЎвЂњР РЋРІР‚С™Р В Р’В°Р РЋРІР‚В Р В РЎвЂР В РІвЂћвЂ“", () => {
-  test("cookie Р В Р’В±Р В Р’ВµР В Р’В· Origin Р Р†РІР‚В РІР‚в„ў 403 FORBIDDEN", async ({}, testInfo) => {
+test.describe("A2. CSRF / Origin для мутаций", () => {
+  test("cookie без Origin → 403 FORBIDDEN", async ({}, testInfo) => {
     const admin = await roleContext("ADMIN");
 
     try {
@@ -239,7 +239,7 @@ test.describe("A2. CSRF / Origin Р В РўвЂР В Р’В»Р РЋР 
         const body = await readJsonBody(response);
         await attachExchange(testInfo, "no-origin", { method: "POST", url: "/api/proposals" }, response, body);
 
-        expect(response.status(), "Р В РЎВР РЋРЎвЂњР РЋРІР‚С™Р В Р’В°Р РЋРІР‚В Р В РЎвЂР РЋР РЏ Р В Р’В±Р В Р’ВµР В Р’В· Origin Р В РЎвЂўР В Р’В±Р РЋР РЏР В Р’В·Р В Р’В°Р В Р вЂ¦Р В Р’В° Р В Р’В±Р РЋРІР‚в„–Р РЋРІР‚С™Р РЋР Р‰ Р В РЎвЂўР РЋРІР‚С™Р В РЎвЂќР В Р’В»Р В РЎвЂўР В Р вЂ¦Р В Р’ВµР В Р вЂ¦Р В Р’В°").toBe(403);
+        expect(response.status(), "мутация без Origin обязана быть отклонена").toBe(403);
         expect(expectEnvelope(body).error?.code).toBe("FORBIDDEN");
         expectNoLeak(body);
       } finally {
@@ -250,7 +250,7 @@ test.describe("A2. CSRF / Origin Р В РўвЂР В Р’В»Р РЋР 
     }
   });
 
-  test("cookie Р РЋР С“ Р РЋРІР‚РЋР РЋРЎвЂњР В Р’В¶Р В РЎвЂР В РЎВ Origin Р Р†РІР‚В РІР‚в„ў 403 FORBIDDEN", async ({}, testInfo) => {
+  test("cookie с чужим Origin → 403 FORBIDDEN", async ({}, testInfo) => {
     const admin = await roleContext("ADMIN");
 
     try {
@@ -276,7 +276,7 @@ test.describe("A2. CSRF / Origin Р В РўвЂР В Р’В»Р РЋР 
     }
   });
 
-  test("cookie Р РЋР С“ Р В РЎвЂ”Р РЋР вЂљР В Р’В°Р В Р вЂ Р В РЎвЂР В Р’В»Р РЋР Р‰Р В Р вЂ¦Р РЋРІР‚в„–Р В РЎВ Origin Р Р†РІР‚В РІР‚в„ў Р В Р вЂ¦Р В Р’Вµ 403 (Р В Р вЂ Р В Р’В°Р В Р’В»Р В РЎвЂР В РўвЂР В Р’В°Р РЋРІР‚В Р В РЎвЂР РЋР РЏ/Р РЋР С“Р В РЎвЂўР В Р’В·Р В РўвЂР В Р’В°Р В Р вЂ¦Р В РЎвЂР В Р’Вµ)", async ({}, testInfo) => {
+  test("cookie с правильным Origin → не 403 (валидация/создание)", async ({}, testInfo) => {
     const admin = await roleContext("ADMIN");
     const origin = originOf(BASE_URL);
 
@@ -289,7 +289,7 @@ test.describe("A2. CSRF / Origin Р В РўвЂР В Р’В»Р РЋР 
       const body = await readJsonBody(response);
       await attachExchange(testInfo, "good-origin", { method: "POST", url: "/api/proposals", headers: { origin } }, response, body);
 
-      expect(response.status(), "same-origin Р В РЎВР РЋРЎвЂњР РЋРІР‚С™Р В Р’В°Р РЋРІР‚В Р В РЎвЂР РЋР РЏ Р В Р вЂ¦Р В Р’Вµ Р В РўвЂР В РЎвЂўР В Р’В»Р В Р’В¶Р В Р вЂ¦Р В Р’В° Р В Р’В±Р В Р’В»Р В РЎвЂўР В РЎвЂќР В РЎвЂР РЋР вЂљР В РЎвЂўР В Р вЂ Р В Р’В°Р РЋРІР‚С™Р РЋР Р‰Р РЋР С“Р РЋР РЏ CSRF").not.toBe(403);
+      expect(response.status(), "same-origin мутация не должна блокироваться CSRF").not.toBe(403);
       expect([200, 201, 400]).toContain(response.status());
 
       if (response.status() === 400) {
@@ -301,8 +301,8 @@ test.describe("A2. CSRF / Origin Р В РўвЂР В Р’В»Р РЋР 
   });
 });
 
-test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В РЎВР В Р’ВµР В Р вЂ¦Р В Р’В° Р В РЎвЂР В РўвЂР В Р’ВµР В Р вЂ¦Р РЋРІР‚С™Р В РЎвЂР РЋРІР‚РЋР В Р вЂ¦Р В РЎвЂўР РЋР С“Р РЋРІР‚С™Р В РЎвЂ Р В РЎвЂ Р В РЎВР В Р’ВµР В Р’В¶workspace-Р В РўвЂР В РЎвЂўР РЋР С“Р РЋРІР‚С™Р РЋРЎвЂњР В РЎвЂ”", () => {
-  test("GET /api/leads Р В РЎвЂР В РЎвЂ“Р В Р вЂ¦Р В РЎвЂўР РЋР вЂљР В РЎвЂР РЋР вЂљР РЋРЎвЂњР В Р’ВµР РЋРІР‚С™ x-user-id / x-workspace-id / user_id", async ({}, testInfo) => {
+test.describe("B. Подмена идентичности и межworkspace-доступ", () => {
+  test("GET /api/leads игнорирует x-user-id / x-workspace-id / user_id", async ({}, testInfo) => {
     const foreignWorkspaceId = randomUUID();
     const foreignUserId = randomUUID();
 
@@ -323,7 +323,7 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
     try {
       const baselineResponse = await baseline.get("/api/leads?limit=5", { failOnStatusCode: false });
       const baselineBody = await readJsonBody(baselineResponse);
-      expect(baselineResponse.status(), "Р РЋР С“Р В РЎвЂ”Р В РЎвЂР РЋР С“Р В РЎвЂўР В РЎвЂќ Р В Р’В»Р В РЎвЂР В РўвЂР В РЎвЂўР В Р вЂ  Р В РўвЂР В РЎвЂўР РЋР С“Р РЋРІР‚С™Р РЋРЎвЂњР В РЎвЂ”Р В Р’ВµР В Р вЂ¦ Р В Р’В°Р В РўвЂР В РЎВР В РЎвЂР В Р вЂ¦Р В РЎвЂР РЋР С“Р РЋРІР‚С™Р РЋР вЂљР В Р’В°Р РЋРІР‚С™Р В РЎвЂўР РЋР вЂљР РЋРЎвЂњ").toBe(200);
+      expect(baselineResponse.status(), "список лидов доступен администратору").toBe(200);
 
       const spoofedResponse = await spoofed.get(
         `/api/leads?limit=5&user_id=${foreignUserId}&workspaceId=${foreignWorkspaceId}`,
@@ -355,7 +355,7 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
     }
   });
 
-  test("GET /api/proposals Р В РЎвЂўР РЋРІР‚С™Р В РўвЂР В Р’В°Р РЋРІР‚ВР РЋРІР‚С™ Р РЋРІР‚С™Р В РЎвЂўР В Р’В»Р РЋР Р‰Р В РЎвЂќР В РЎвЂў Р РЋР С“Р В Р вЂ Р В РЎвЂўР РЋР вЂ№ workspace", async ({}, testInfo) => {
+  test("GET /api/proposals отдаёт только свою workspace", async ({}, testInfo) => {
     const foreignWorkspaceId = randomUUID();
     const admin = await roleContext("ADMIN");
 
@@ -371,7 +371,7 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
 
       expect(
         ownWorkspaceIds.size,
-        "Р В Р вЂ Р РЋР С“Р В Р’Вµ Р В РЎвЂ”Р РЋР вЂљР В Р’ВµР В РўвЂР В Р’В»Р В РЎвЂўР В Р’В¶Р В Р’ВµР В Р вЂ¦Р В РЎвЂР РЋР РЏ Р В Р’В°Р В РўвЂР В РЎВР В РЎвЂР В Р вЂ¦Р В РЎвЂР РЋР С“Р РЋРІР‚С™Р РЋР вЂљР В Р’В°Р РЋРІР‚С™Р В РЎвЂўР РЋР вЂљР В Р’В° Р В РЎвЂ”Р РЋР вЂљР В РЎвЂР В Р вЂ¦Р В Р’В°Р В РўвЂР В Р’В»Р В Р’ВµР В Р’В¶Р В Р’В°Р РЋРІР‚С™ Р В РЎвЂўР В РўвЂР В Р вЂ¦Р В РЎвЂўР В РІвЂћвЂ“ workspace",
+        "все предложения администратора принадлежат одной workspace",
       ).toBeLessThanOrEqual(1);
 
       const spoofed = await admin.context.get(
@@ -394,7 +394,7 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
         if (typeof item.workspaceId === "string") {
           expect(
             ownWorkspaceIds.has(item.workspaceId),
-            "Р В РўвЂР В Р’В°Р В Р вЂ¦Р В Р вЂ¦Р РЋРІР‚в„–Р В Р’Вµ Р РЋРІР‚РЋР РЋРЎвЂњР В Р’В¶Р В РЎвЂўР В РІвЂћвЂ“ workspace Р В Р вЂ¦Р В Р’Вµ Р В РўвЂР В РЎвЂўР В Р’В»Р В Р’В¶Р В Р вЂ¦Р РЋРІР‚в„– Р В Р вЂ Р В РЎвЂўР В Р’В·Р В Р вЂ Р РЋР вЂљР В Р’В°Р РЋРІР‚В°Р В Р’В°Р РЋРІР‚С™Р РЋР Р‰Р РЋР С“Р РЋР РЏ",
+            "данные чужой workspace не должны возвращаться",
           ).toBe(true);
         }
       }
@@ -405,7 +405,7 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
     }
   });
 
-  test("POST /api/orders Р РЋР С“ Р РЋРІР‚РЋР РЋРЎвЂњР В Р’В¶Р В РЎвЂР В РЎВ/Р В Р вЂ¦Р В Р’ВµР РЋР С“Р РЋРЎвЂњР РЋРІР‚В°Р В Р’ВµР РЋР С“Р РЋРІР‚С™Р В Р вЂ Р РЋРЎвЂњР РЋР вЂ№Р РЋРІР‚В°Р В РЎвЂР В РЎВ proposalId Р Р†РІР‚В РІР‚в„ў 404, Р В Р вЂ¦Р В Р’Вµ 200", async ({}, testInfo) => {
+  test("POST /api/orders с чужим/несуществующим proposalId → 404, не 200", async ({}, testInfo) => {
     const admin = await roleContext("ADMIN");
     const foreignProposalId = randomUUID();
     const origin = originOf(BASE_URL);
@@ -425,7 +425,7 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
         body,
       );
 
-      expect(response.status(), "Р РЋР С“Р В РЎвЂўР В Р’В·Р В РўвЂР В Р’В°Р В Р вЂ¦Р В РЎвЂР В Р’Вµ Р В Р’В·Р В Р’В°Р В РЎвЂќР В Р’В°Р В Р’В·Р В Р’В° Р В РЎвЂ”Р В РЎвЂў Р РЋРІР‚РЋР РЋРЎвЂњР В Р’В¶Р В РЎвЂўР В РЎВР РЋРЎвЂњ Р В РЎв„ўР В РЎСџ Р В Р’В·Р В Р’В°Р В РЎвЂ”Р РЋР вЂљР В Р’ВµР РЋРІР‚В°Р В Р’ВµР В Р вЂ¦Р В РЎвЂў").toBe(404);
+      expect(response.status(), "создание заказа по чужому КП запрещено").toBe(404);
       expect(expectEnvelope(body).error?.code).toBe("NOT_FOUND");
       expectNoLeak(body);
     } finally {
@@ -433,7 +433,7 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
     }
   });
 
-  test("POST /api/proposals/:id/accept Р РЋР С“ Р РЋРІР‚РЋР РЋРЎвЂњР В Р’В¶Р В РЎвЂР В РЎВ proposal Р Р†РІР‚В РІР‚в„ў 404/409, Р В Р вЂ¦Р В Р’Вµ 201", async ({}, testInfo) => {
+  test("POST /api/proposals/:id/accept с чужим proposal → 404/409, не 201", async ({}, testInfo) => {
     const manager = await roleContext("MANAGER");
     const foreignProposalId = randomUUID();
     const origin = originOf(BASE_URL);
@@ -473,8 +473,8 @@ test.describe("B. Р В РЎСџР В РЎвЂўР В РўвЂР В Р
   });
 });
 
-test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В РЎвЂ", () => {
-  test("OPERATOR: GET /api/orders Р Р†РІР‚В РІР‚в„ў 403 FORBIDDEN", async ({}, testInfo) => {
+test.describe("C. Роли", () => {
+  test("OPERATOR: GET /api/orders → 403 FORBIDDEN", async ({}, testInfo) => {
     const operator = await roleContext("OPERATOR");
 
     try {
@@ -490,7 +490,7 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
     }
   });
 
-  test("OPERATOR: accept / decline / expire Р Р†РІР‚В РІР‚в„ў 403 FORBIDDEN", async ({}, testInfo) => {
+  test("OPERATOR: accept / decline / expire → 403 FORBIDDEN", async ({}, testInfo) => {
     const operator = await roleContext("OPERATOR");
     const proposalId = randomUUID();
     const origin = originOf(BASE_URL);
@@ -504,7 +504,7 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
       // before calling the service, so an unknown method would answer 400
       // VALIDATION_ERROR and the role check would never be reached.
       { path: `/api/proposals/${proposalId}/accept`, data: { method: "EMAIL" }, label: "accept" },
-      { path: `/api/proposals/${proposalId}/decline`, data: { reason: "Р В Р вЂ¦Р В Р’Вµ Р В РЎвЂ”Р В РЎвЂўР В РўвЂР РЋРІР‚В¦Р В РЎвЂўР В РўвЂР В РЎвЂР РЋРІР‚С™" }, label: "decline" },
+      { path: `/api/proposals/${proposalId}/decline`, data: { reason: "не подходит" }, label: "decline" },
       { path: `/api/proposals/${proposalId}/expire`, data: { revisionId: null }, label: "expire" },
     ];
 
@@ -518,7 +518,7 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
         const body = await readJsonBody(response);
         await attachExchange(testInfo, `operator-${item.label}`, { method: "POST", url: item.path }, response, body);
 
-        expect(response.status(), `OPERATOR ${item.label} Р В РўвЂР В РЎвЂўР В Р’В»Р В Р’В¶Р В Р’ВµР В Р вЂ¦ Р В Р’В±Р РЋРІР‚в„–Р РЋРІР‚С™Р РЋР Р‰ Р В Р’В·Р В Р’В°Р В РЎвЂ”Р РЋР вЂљР В Р’ВµР РЋРІР‚В°Р РЋРІР‚ВР В Р вЂ¦`).toBe(403);
+        expect(response.status(), `OPERATOR ${item.label} должен быть запрещён`).toBe(403);
         expect(expectEnvelope(body).error?.code).toBe("FORBIDDEN");
         expectNoLeak(body);
       }
@@ -527,13 +527,13 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
     }
   });
 
-  test("OPERATOR: GET /api/proposals 200, POST /api/proposals Р В Р вЂ¦Р В Р’Вµ 403", async ({}, testInfo) => {
+  test("OPERATOR: GET /api/proposals 200, POST /api/proposals не 403", async ({}, testInfo) => {
     const operator = await roleContext("OPERATOR");
     const origin = originOf(BASE_URL);
 
     try {
       const list = await operator.context.get("/api/proposals?limit=1", { failOnStatusCode: false });
-      expect(list.status(), "Р В РЎвЂўР В РЎвЂ”Р В Р’ВµР РЋР вЂљР В Р’В°Р РЋРІР‚С™Р В РЎвЂўР РЋР вЂљ Р В РЎВР В РЎвЂўР В Р’В¶Р В Р’ВµР РЋРІР‚С™ Р РЋРІР‚РЋР В РЎвЂР РЋРІР‚С™Р В Р’В°Р РЋРІР‚С™Р РЋР Р‰ Р В РЎвЂ”Р РЋР вЂљР В Р’ВµР В РўвЂР В Р’В»Р В РЎвЂўР В Р’В¶Р В Р’ВµР В Р вЂ¦Р В РЎвЂР РЋР РЏ").toBe(200);
+      expect(list.status(), "оператор может читать предложения").toBe(200);
 
       const create = await operator.context.post("/api/proposals", {
         data: { title: "operator-create-invalid" },
@@ -543,14 +543,14 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
       const createBody = await readJsonBody(create);
       await attachExchange(testInfo, "operator-create", { method: "POST", url: "/api/proposals" }, create, createBody);
 
-      expect(create.status(), "Р РЋР С“Р В РЎвЂўР В Р’В·Р В РўвЂР В Р’В°Р В Р вЂ¦Р В РЎвЂР В Р’Вµ Р В РЎв„ўР В РЎСџ Р В РўвЂР В РЎвЂўР РЋР С“Р РЋРІР‚С™Р РЋРЎвЂњР В РЎвЂ”Р В Р вЂ¦Р В РЎвЂў Р В РЎвЂўР В РЎвЂ”Р В Р’ВµР РЋР вЂљР В Р’В°Р РЋРІР‚С™Р В РЎвЂўР РЋР вЂљР РЋРЎвЂњ").not.toBe(403);
+      expect(create.status(), "создание КП доступно оператору").not.toBe(403);
       expect([200, 201, 400]).toContain(create.status());
     } finally {
       await operator.dispose();
     }
   });
 
-  test("MANAGER: GET /api/orders Р Р†РІР‚В РІР‚в„ў 200, accept Р В Р вЂ¦Р В Р’Вµ 403", async ({}, testInfo) => {
+  test("MANAGER: GET /api/orders → 200, accept не 403", async ({}, testInfo) => {
     const manager = await roleContext("MANAGER");
     const origin = originOf(BASE_URL);
 
@@ -576,7 +576,7 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
         acceptBody,
       );
 
-      expect(accept.status(), "Р В РЎВР В Р’ВµР В Р вЂ¦Р В Р’ВµР В РўвЂР В Р’В¶Р В Р’ВµР РЋР вЂљ Р В РЎвЂ”Р РЋР вЂљР В РЎвЂўР РЋРІР‚В¦Р В РЎвЂўР В РўвЂР В РЎвЂР РЋРІР‚С™ Р В РЎвЂ”Р РЋР вЂљР В РЎвЂўР В Р вЂ Р В Р’ВµР РЋР вЂљР В РЎвЂќР РЋРЎвЂњ Р РЋР вЂљР В РЎвЂўР В Р’В»Р В РЎвЂ").not.toBe(403);
+      expect(accept.status(), "менеджер проходит проверку роли").not.toBe(403);
       // A random proposal id is not found; body validation may answer first.
       expect([400, 404, 409]).toContain(accept.status());
       expect([200, 201]).not.toContain(accept.status());
@@ -585,7 +585,7 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
     }
   });
 
-  test("ADMIN: GET /api/orders Р Р†РІР‚В РІР‚в„ў 200", async ({}, testInfo) => {
+  test("ADMIN: GET /api/orders → 200", async ({}, testInfo) => {
     const admin = await roleContext("ADMIN");
 
     try {
@@ -600,7 +600,7 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
     }
   });
 
-  test("Р В РЎСџР В РЎвЂўР В Р вЂ Р РЋРІР‚в„–Р РЋРІвЂљВ¬Р В Р’ВµР В Р вЂ¦Р В РЎвЂР В Р’Вµ Р РЋР вЂљР В РЎвЂўР В Р’В»Р В РЎвЂ Р РЋРІР‚РЋР В Р’ВµР РЋР вЂљР В Р’ВµР В Р’В· body Р В Р вЂ¦Р В Р’Вµ Р РЋР вЂљР В Р’В°Р В Р’В±Р В РЎвЂўР РЋРІР‚С™Р В Р’В°Р В Р’ВµР РЋРІР‚С™: OPERATOR Р В РЎвЂўР РЋР С“Р РЋРІР‚С™Р В Р’В°Р РЋРІР‚ВР РЋРІР‚С™Р РЋР С“Р РЋР РЏ OPERATOR", async ({}, testInfo) => {
+  test("Повышение роли через body не работает: OPERATOR остаётся OPERATOR", async ({}, testInfo) => {
     const operator = await roleContext("OPERATOR");
     const origin = originOf(BASE_URL);
 
@@ -636,7 +636,7 @@ test.describe("C. Р В Р’В Р В РЎвЂўР В Р’В»Р В Р
 
 /**
  * The rate-limit key is `buildRateLimitKey("proposals", ip, user.id)`, which
- * for an authenticated caller is `proposals:user:<userId>` вЂ” the client IP is
+ * for an authenticated caller is `proposals:user:<userId>` — the client IP is
  * NOT part of the key. One in-memory bucket therefore spans every `proposals`
  * mutation of a single signed-in user: POST /api/proposals, PATCH
  * /api/proposals/:id and POST /api/proposals/:id/{issue,revisions,accept,
@@ -809,7 +809,7 @@ function postProposalMutation(
 }
 
 
-test.describe("D. Rate limit Р В РЎвЂ”Р В РЎвЂў Р РЋР вЂљР В Р’ВµР В Р’В°Р В Р’В»Р РЋР Р‰Р В Р вЂ¦Р В РЎвЂўР В РЎВР РЋРЎвЂњ HTTP", () => {
+test.describe("D. Rate limit по реальному HTTP", () => {
   test("ACCEPT: первые 100 запросов не ограничены, ограничение приходит 429 + Retry-After", async ({}, testInfo) => {
     // The rate limit is keyed on the user id, not the client IP, so the ADMIN
     // budget is shared with every earlier test of both live suites. The test-only
@@ -896,11 +896,11 @@ test.describe("D. Rate limit Р В РЎвЂ”Р В РЎвЂў Р РЋР �
   });
 });
 
-test.describe("E. Envelope Р В РЎвЂ Р В РЎвЂўР РЋРІР‚С™Р РЋР С“Р РЋРЎвЂњР РЋРІР‚С™Р РЋР С“Р РЋРІР‚С™Р В Р вЂ Р В РЎвЂР В Р’Вµ Р РЋРЎвЂњР РЋРІР‚С™Р В Р’ВµР РЋРІР‚РЋР В Р’ВµР В РЎвЂќ", () => {
-  test("Р В Р вЂ¦Р В Р’ВµР В Р вЂ Р В Р’В°Р В Р’В»Р В РЎвЂР В РўвЂР В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ JSON Р В Р вЂ  POST /api/proposals Р Р†РІР‚В РІР‚в„ў 400 Р РЋР С“ envelope", async ({}, testInfo) => {
+test.describe("E. Envelope и отсутствие утечек", () => {
+  test("невалидный JSON в POST /api/proposals → 400 с envelope", async ({}, testInfo) => {
     // This test asserts the envelope for a body that fails JSON parsing, so the
     // request must reach validation. `POST /api/proposals` checks the rate limit
-    // BEFORE reading the body, and the bucket is keyed per user, not per IP вЂ”
+    // BEFORE reading the body, and the bucket is keyed per user, not per IP —
     // the D tests above spend the ADMIN and OPERATOR budgets. A dedicated
     // OPERATOR session is used here, and the store is reset first: OPERATOR
     // is a role that may create proposals (test C proves it is not rejected
@@ -918,7 +918,7 @@ test.describe("E. Envelope Р В РЎвЂ Р В РЎвЂўР РЋРІР�
       const body = await readJsonBody(response);
       await attachExchange(testInfo, "invalid-json", { method: "POST", url: "/api/proposals" }, response, body);
 
-      expect(response.status(), "Р В Р вЂ¦Р В Р’ВµР В Р вЂ Р В Р’В°Р В Р’В»Р В РЎвЂР В РўвЂР В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ JSON Р В РўвЂР В РЎвЂўР В Р’В»Р В Р’В¶Р В Р’ВµР В Р вЂ¦ Р В РўвЂР В РЎвЂўР В РІвЂћвЂ“Р РЋРІР‚С™Р В РЎвЂ Р В РўвЂР В РЎвЂў Р В Р вЂ Р В Р’В°Р В Р’В»Р В РЎвЂР В РўвЂР В Р’В°Р РЋРІР‚В Р В РЎвЂР В РЎвЂ, Р В Р’В° Р В Р вЂ¦Р В Р’Вµ Р РЋРЎвЂњР В РЎвЂ”Р В Р’ВµР РЋР вЂљР В Р’ВµР РЋРІР‚С™Р РЋР Р‰Р РЋР С“Р РЋР РЏ Р В Р вЂ  rate limit").toBe(400);
+      expect(response.status(), "невалидный JSON должен дойти до валидации, а не упереться в rate limit").toBe(400);
 
       const envelope = expectEnvelope(body);
       expect(envelope.success).toBe(false);
@@ -931,7 +931,7 @@ test.describe("E. Envelope Р В РЎвЂ Р В РЎвЂўР РЋРІР�
     }
   });
 
-  test("Р В Р вЂ¦Р В Р’ВµР В Р вЂ Р В Р’В°Р В Р’В»Р В РЎвЂР В РўвЂР В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ Р В РЎвЂ”Р В Р’В°Р РЋР вЂљР В Р’В°Р В РЎВР В Р’ВµР РЋРІР‚С™Р РЋР вЂљ Р РЋР С“Р РЋРІР‚С™Р РЋР вЂљР В Р’В°Р В Р вЂ¦Р В РЎвЂР РЋРІР‚В Р РЋРІР‚в„– Р Р†РІР‚В РІР‚в„ў 400 envelope", async ({}, testInfo) => {
+  test("невалидный параметр страницы → 400 envelope", async ({}, testInfo) => {
     const admin = await roleContext("ADMIN");
 
     try {
@@ -949,7 +949,7 @@ test.describe("E. Envelope Р В РЎвЂ Р В РЎвЂўР РЋРІР�
     }
   });
 
-  test("401/403 Р В РЎвЂўР РЋРІР‚С™Р В Р вЂ Р В Р’ВµР РЋРІР‚С™Р РЋРІР‚в„– Р В Р вЂ¦Р В Р’Вµ Р РЋР С“Р В РЎвЂўР В РўвЂР В Р’ВµР РЋР вЂљР В Р’В¶Р В Р’В°Р РЋРІР‚С™ Р РЋР С“Р РЋРІР‚С™Р В Р’ВµР В РЎвЂќР РЋРІР‚С™Р РЋР вЂљР В Р’ВµР В РІвЂћвЂ“Р РЋР С“Р В РЎвЂўР В Р вЂ  Р В РЎвЂ SQL", async () => {
+  test("401/403 ответы не содержат стектрейсов и SQL", async () => {
     const anon = await anonymousContext();
     const operator = await roleContext("OPERATOR");
 
@@ -969,8 +969,8 @@ test.describe("E. Envelope Р В РЎвЂ Р В РЎвЂўР РЋРІР�
   });
 });
 
-test.describe("F. Р В Р’ВР В РўвЂР В Р’ВµР В Р вЂ¦Р РЋРІР‚С™Р В РЎвЂР РЋРІР‚РЋР В Р вЂ¦Р В РЎвЂўР РЋР С“Р РЋРІР‚С™Р РЋР Р‰ Р В РЎвЂР В Р’В· Р В Р’В±Р В Р’В°Р В Р’В·Р РЋРІР‚в„– Р В РўвЂР В Р’В°Р В Р вЂ¦Р В Р вЂ¦Р РЋРІР‚в„–Р РЋРІР‚В¦", () => {
-  test("ADMIN Р РЋРІР‚РЋР В РЎвЂР РЋРІР‚С™Р В Р’В°Р В Р’ВµР РЋРІР‚С™ /api/proposals, OPERATOR Р В РЎвЂ”Р В РЎвЂўР В Р’В»Р РЋРЎвЂњР РЋРІР‚РЋР В Р’В°Р В Р’ВµР РЋРІР‚С™ 403 Р В Р вЂ¦Р В Р’В° /api/orders", async () => {
+test.describe("F. Идентичность из базы данных", () => {
+  test("ADMIN читает /api/proposals, OPERATOR получает 403 на /api/orders", async () => {
     const admin = await roleContext("ADMIN");
     const operator = await roleContext("OPERATOR");
 
@@ -987,7 +987,7 @@ test.describe("F. Р В Р’ВР В РўвЂР В Р’ВµР В Р
     }
   });
 
-  test("Р РЋР С“Р В Р’ВµР РЋР С“Р РЋР С“Р В РЎвЂР РЋР РЏ Р В РЎвЂќР В Р’В°Р В Р’В¶Р В РўвЂР В РЎвЂўР В РІвЂћвЂ“ Р РЋР вЂљР В РЎвЂўР В Р’В»Р В РЎвЂ Р РЋР С“Р В РЎвЂўР В РЎвЂўР РЋРІР‚С™Р В Р вЂ Р В Р’ВµР РЋРІР‚С™Р РЋР С“Р РЋРІР‚С™Р В Р вЂ Р РЋРЎвЂњР В Р’ВµР РЋРІР‚С™ Р В РўвЂР В Р’ВµР В РЎВР В РЎвЂў-Р В РЎвЂ”Р В РЎвЂўР В Р’В»Р РЋР Р‰Р В Р’В·Р В РЎвЂўР В Р вЂ Р В Р’В°Р РЋРІР‚С™Р В Р’ВµР В Р’В»Р РЋР вЂ№ Р В Р вЂ  Р В РІР‚ВР В РІР‚Сњ", async () => {
+  test("сессия каждой роли соответствует демо-пользователю в БД", async () => {
     const seen = new Map<DemoRole, { email: string; role: string; userId: string }>();
 
     for (const role of ALL_ROLES) {
@@ -1001,8 +1001,8 @@ test.describe("F. Р В Р’ВР В РўвЂР В Р’ВµР В Р
           user?: { email?: string; role?: string; id?: string };
         };
 
-        expect(body.user?.email, `email Р РЋР С“Р В Р’ВµР РЋР С“Р РЋР С“Р В РЎвЂР В РЎвЂ ${role}`).toBe(DEMO_EMAILS[role].email);
-        expect(body.user?.role, `Р РЋР вЂљР В РЎвЂўР В Р’В»Р РЋР Р‰ Р РЋР С“Р В Р’ВµР РЋР С“Р РЋР С“Р В РЎвЂР В РЎвЂ ${role}`).toBe(role);
+        expect(body.user?.email, `email сессии ${role}`).toBe(DEMO_EMAILS[role].email);
+        expect(body.user?.role, `роль сессии ${role}`).toBe(role);
 
         seen.set(role, {
           email: body.user?.email ?? "",
@@ -1015,13 +1015,13 @@ test.describe("F. Р В Р’ВР В РўвЂР В Р’ВµР В Р
     }
 
     const emails = [...seen.values()].map((entry) => entry.email);
-    expect(new Set(emails).size, "Р В РЎвЂќР В Р’В°Р В Р’В¶Р В РўвЂР В Р’В°Р РЋР РЏ Р РЋР вЂљР В РЎвЂўР В Р’В»Р РЋР Р‰ Р Р†Р вЂљРІР‚Сњ Р В РЎвЂўР РЋРІР‚С™Р В РўвЂР В Р’ВµР В Р’В»Р РЋР Р‰Р В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ Р В РЎвЂ”Р В РЎвЂўР В Р’В»Р РЋР Р‰Р В Р’В·Р В РЎвЂўР В Р вЂ Р В Р’В°Р РЋРІР‚С™Р В Р’ВµР В Р’В»Р РЋР Р‰").toBe(ALL_ROLES.length);
+    expect(new Set(emails).size, "каждая роль — отдельный пользователь").toBe(ALL_ROLES.length);
 
     expect(seen.get("ADMIN")?.userId).not.toBe(seen.get("MANAGER")?.userId);
     expect(seen.get("MANAGER")?.userId).not.toBe(seen.get("OPERATOR")?.userId);
   });
 
-  test("Р В Р вЂ¦Р В Р’ВµР В Р вЂ Р В Р’ВµР РЋР вЂљР В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ Р В РЎвЂ”Р В Р’В°Р РЋР вЂљР В РЎвЂўР В Р’В»Р РЋР Р‰ Р В Р вЂ¦Р В Р’Вµ Р В Р вЂ Р РЋРІР‚в„–Р В РўвЂР В Р’В°Р РЋРІР‚ВР РЋРІР‚С™ Р РЋР С“Р В Р’ВµР РЋР С“Р РЋР С“Р В РЎвЂР РЋР вЂ№", async () => {
+  test("неверный пароль не выдаёт сессию", async () => {
     const context = await playwrightRequest.newContext({ baseURL: BASE_URL });
 
     try {
@@ -1042,17 +1042,17 @@ test.describe("F. Р В Р’ВР В РўвЂР В Р’ВµР В Р
 
       // Auth.js answers a failed credentials attempt with a 302 to the error
       // URL (json=true returns 200 + `{"url":...?error=...}`), so the status
-      // alone proves nothing Р Р†Р вЂљРІР‚Сњ the session cookie and the guarded API do.
+      // alone proves nothing — the session cookie and the guarded API do.
       const afterLogin = await context.get("/api/auth/session", { failOnStatusCode: false });
       const sessionBody = (await afterLogin.json()) as { user?: unknown } | null;
 
       expect(
         sessionBody?.user ?? null,
-        "Р В Р вЂ¦Р В Р’ВµР В Р вЂ Р В Р’ВµР РЋР вЂљР В Р вЂ¦Р РЋРІР‚в„–Р В РІвЂћвЂ“ Р В РЎвЂ”Р В Р’В°Р РЋР вЂљР В РЎвЂўР В Р’В»Р РЋР Р‰ Р В Р вЂ¦Р В Р’Вµ Р В РўвЂР В РЎвЂўР В Р’В»Р В Р’В¶Р В Р’ВµР В Р вЂ¦ Р РЋР С“Р В РЎвЂўР В Р’В·Р В РўвЂР В Р’В°Р В Р вЂ Р В Р’В°Р РЋРІР‚С™Р РЋР Р‰ Р РЋР С“Р В Р’ВµР РЋР С“Р РЋР С“Р В РЎвЂР РЋР вЂ№",
+        "неверный пароль не должен создавать сессию",
       ).toBeNull();
 
       const lists = await context.get("/api/proposals", { failOnStatusCode: false });
-      expect(lists.status(), "Р В Р’В±Р В Р’ВµР В Р’В· Р РЋР С“Р В Р’ВµР РЋР С“Р РЋР С“Р В РЎвЂР В РЎвЂ API Р В Р вЂ¦Р В Р’ВµР В РўвЂР В РЎвЂўР РЋР С“Р РЋРІР‚С™Р РЋРЎвЂњР В РЎвЂ”Р В Р’ВµР В Р вЂ¦").toBe(401);
+      expect(lists.status(), "без сессии API недоступен").toBe(401);
     } finally {
       await context.dispose();
     }

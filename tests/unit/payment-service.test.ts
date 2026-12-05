@@ -223,7 +223,7 @@ function buildStore(overrides: Partial<OrderRow> = {}): Store {
   const order: OrderRow = {
     id: ORDER_ID,
     workspaceId: WORKSPACE_A,
-    number: "Р—Рљ-2026-0001",
+    number: "ЗК-2026-0001",
     currency: "RUB",
     totalAmount: decimal("1000.00"),
     paidAmount: decimal("0.00"),
@@ -491,7 +491,7 @@ function paymentInput(overrides: Record<string, unknown> = {}): PaymentCreateInp
 function refundInput(overrides: Record<string, unknown> = {}): RefundCreateInput {
   return {
     amount: "10.00",
-    reason: "Р§Р°СЃС‚РёС‡РЅС‹Р№ РІРѕР·РІСЂР°С‚",
+    reason: "Частичный возврат",
     comment: undefined,
     refundedAt: NOW.toISOString(),
     idempotencyKey: undefined,
@@ -707,14 +707,14 @@ describe("payment service: refund invariants", () => {
     const firstRefund = await recordRefund(
       userAdmin,
       first.payment.id,
-      refundInput({ amount: "400.00", reason: "РџРѕР»РЅС‹Р№ РІРѕР·РІСЂР°С‚ РїРµСЂРІРѕРіРѕ РїР»Р°С‚РµР¶Р°" }),
+      refundInput({ amount: "400.00", reason: "Полный возврат первого платежа" }),
     );
     expect(money(firstRefund.order.refundedAmount)).toBe("400.00");
 
     const secondRefund = await recordRefund(
       userAdmin,
       second.payment.id,
-      refundInput({ amount: "400.00", reason: "Р’РѕР·РІСЂР°С‚ РІС‚РѕСЂРѕРіРѕ РїР»Р°С‚РµР¶Р°" }),
+      refundInput({ amount: "400.00", reason: "Возврат второго платежа" }),
     );
     expect(money(secondRefund.order.refundedAmount)).toBe("800.00");
 
@@ -748,7 +748,7 @@ describe("payment service: refund invariants", () => {
     const paymentId = await seedPayment("100.00");
 
     await expect(
-      recordRefund(userAdmin, paymentId, refundInput({ reason: "Рѕ" })),
+      recordRefund(userAdmin, paymentId, refundInput({ reason: "о" })),
     ).rejects.toMatchObject({ code: "VALIDATION_ERROR", status: 400 });
 
     // Only the payment transaction ran; the refund never started one.
@@ -930,7 +930,7 @@ describe("payment service: PaymentStatus transitions", () => {
     const refund = await recordRefund(
       userManager,
       paid.payment.id,
-      refundInput({ amount: "1000.00", reason: "РџРѕР»РЅС‹Р№ РІРѕР·РІСЂР°С‚ РїРѕ СЃРѕРіР»Р°С€РµРЅРёСЋ" }),
+      refundInput({ amount: "1000.00", reason: "Полный возврат по соглашению" }),
     );
 
     expect(refund.order.paymentStatus).toBe("REFUNDED");
@@ -950,7 +950,7 @@ describe("payment service: PaymentStatus transitions", () => {
     const refund = await recordRefund(
       userAdmin,
       paid.payment.id,
-      refundInput({ amount: "250.00", reason: "Р§Р°СЃС‚РёС‡РЅР°СЏ РєРѕРјРїРµРЅСЃР°С†РёСЏ" }),
+      refundInput({ amount: "250.00", reason: "Частичная компенсация" }),
     );
 
     expect(refund.order.paymentStatus).toBe("PARTIALLY_PAID");
@@ -967,7 +967,7 @@ describe("payment service: PaymentStatus transitions", () => {
     await recordRefund(
       userAdmin,
       first.payment.id,
-      refundInput({ amount: "100.00", reason: "Р’РѕР·РІСЂР°С‚ С‡Р°СЃС‚Рё" }),
+      refundInput({ amount: "100.00", reason: "Возврат части" }),
     );
 
     expect(store.ledger).toHaveLength(2);
@@ -1100,7 +1100,7 @@ describe("payment service: workspace scoping and roles", () => {
     const refund = await recordRefund(
       userManager,
       paid.payment.id,
-      refundInput({ amount: "50.00", reason: "Р§Р°СЃС‚РёС‡РЅС‹Р№ РІРѕР·РІСЂР°С‚ РјРµРЅРµРґР¶РµСЂРѕРј" }),
+      refundInput({ amount: "50.00", reason: "Частичный возврат менеджером" }),
     );
     expect(refund.order.paymentStatus).toBe("PARTIALLY_PAID");
     expect(money(refund.order.netPaidAmount)).toBe("150.00");

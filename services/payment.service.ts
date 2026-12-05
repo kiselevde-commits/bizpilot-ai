@@ -183,19 +183,19 @@ function isUniqueConstraintError(error: unknown): boolean {
 
 function assertCanRecordPayment(user: SessionUser): void {
   if (!canRecordPayment(user.role)) {
-    throw new AppError("FORBIDDEN", "РќРµРґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РїСЂР°РІ РґР»СЏ С„РёРєСЃР°С†РёРё РїР»Р°С‚РµР¶Р°");
+    throw new AppError("FORBIDDEN", "Недостаточно прав для фиксации платежа");
   }
 }
 
 function assertCanRecordRefund(user: SessionUser): void {
   if (!canRecordRefund(user.role)) {
-    throw new AppError("FORBIDDEN", "РќРµРґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РїСЂР°РІ РґР»СЏ РѕС„РѕСЂРјР»РµРЅРёСЏ РІРѕР·РІСЂР°С‚Р°");
+    throw new AppError("FORBIDDEN", "Недостаточно прав для оформления возврата");
   }
 }
 
 function assertCanViewFinance(user: SessionUser): void {
   if (!canViewFinanceAnalytics(user.role)) {
-    throw new AppError("FORBIDDEN", "РќРµРґРѕСЃС‚Р°С‚РѕС‡РЅРѕ РїСЂР°РІ РґР»СЏ РїСЂРѕСЃРјРѕС‚СЂР° С„РёРЅР°РЅСЃРѕРІ");
+    throw new AppError("FORBIDDEN", "Недостаточно прав для просмотра финансов");
   }
 }
 
@@ -257,7 +257,7 @@ async function loadOrderFinanceSummary(
   });
 
   if (!order) {
-    throw new AppError("NOT_FOUND", "Р—Р°РєР°Р· РЅРµ РЅР°Р№РґРµРЅ");
+    throw new AppError("NOT_FOUND", "Заказ не найден");
   }
 
   return toOrderFinanceSummary(order);
@@ -399,7 +399,7 @@ export async function recordPayment(
     `;
 
     if (orderLock.length === 0) {
-      throw new AppError("NOT_FOUND", "Р—Р°РєР°Р· РЅРµ РЅР°Р№РґРµРЅ");
+      throw new AppError("NOT_FOUND", "Заказ не найден");
     }
 
     const order = await tx.order.findFirst({
@@ -418,7 +418,7 @@ export async function recordPayment(
     });
 
     if (!order) {
-      throw new AppError("NOT_FOUND", "Р—Р°РєР°Р· РЅРµ РЅР°Р№РґРµРЅ");
+      throw new AppError("NOT_FOUND", "Заказ не найден");
     }
 
     const requestedCurrency = currency ?? order.currency;
@@ -426,7 +426,7 @@ export async function recordPayment(
     if (requestedCurrency !== order.currency) {
       throw new AppError(
         "VALIDATION_ERROR",
-        "Р’Р°Р»СЋС‚Р° РїР»Р°С‚РµР¶Р° РґРѕР»Р¶РЅР° СЃРѕРІРїР°РґР°С‚СЊ СЃ РІР°Р»СЋС‚РѕР№ Р·Р°РєР°Р·Р°",
+        "Валюта платежа должна совпадать с валютой заказа",
       );
     }
 
@@ -451,7 +451,7 @@ export async function recordPayment(
     if (nextPaidTotal.greaterThan(order.totalAmount)) {
       throw new AppError(
         "CONFLICT",
-        "РЎСѓРјРјР° РїР»Р°С‚РµР¶РµР№ РїСЂРµРІС‹С€Р°РµС‚ СЃС‚РѕРёРјРѕСЃС‚СЊ Р·Р°РєР°Р·Р°",
+        "Сумма платежей превышает стоимость заказа",
         {
           details: {
             reason: "OVERPAYMENT",
@@ -493,7 +493,7 @@ export async function recordPayment(
       if (isUniqueConstraintError(error)) {
         // A concurrent request won the idempotency race. The transaction is
         // aborted, so the caller re-reads the stored payment outside of it.
-        throw new AppError("CONFLICT", "РџР»Р°С‚С‘Р¶ СЃ С‚Р°РєРёРј РєР»СЋС‡РѕРј СѓР¶Рµ СЃСѓС‰РµСЃС‚РІСѓРµС‚", {
+        throw new AppError("CONFLICT", "Платёж с таким ключом уже существует", {
           details: { reason: "IDEMPOTENT_REPLAY", idempotencyKey: idempotencyKeyValue },
         });
       }
@@ -587,7 +587,7 @@ async function replayExistingPayment(
   });
 
   if (!payment) {
-    throw new AppError("NOT_FOUND", "Р—Р°РєР°Р· РЅРµ РЅР°Р№РґРµРЅ");
+    throw new AppError("NOT_FOUND", "Заказ не найден");
   }
 
   const order = await loadOrderFinanceSummary(prisma, orderId, user.workspaceId);
@@ -602,7 +602,7 @@ export async function listPayments(
   requireRole(user, PAYMENT_RECORD_ROLES);
 
   if (!orderId) {
-    throw new AppError("VALIDATION_ERROR", "РќРµ СѓРєР°Р·Р°РЅ ID Р·Р°РєР°Р·Р°");
+    throw new AppError("VALIDATION_ERROR", "Не указан ID заказа");
   }
 
   const order = await prisma.order.findFirst({
@@ -611,7 +611,7 @@ export async function listPayments(
   });
 
   if (!order) {
-    throw new AppError("NOT_FOUND", "Р—Р°РєР°Р· РЅРµ РЅР°Р№РґРµРЅ");
+    throw new AppError("NOT_FOUND", "Заказ не найден");
   }
 
   const payments = await prisma.payment.findMany({
@@ -671,7 +671,7 @@ export async function recordRefund(
     `;
 
     if (paymentLock.length === 0) {
-      throw new AppError("NOT_FOUND", "РџР»Р°С‚С‘Р¶ РЅРµ РЅР°Р№РґРµРЅ");
+      throw new AppError("NOT_FOUND", "Платёж не найден");
     }
 
     const payment = await tx.payment.findFirst({
@@ -685,7 +685,7 @@ export async function recordRefund(
     });
 
     if (!payment) {
-      throw new AppError("NOT_FOUND", "РџР»Р°С‚С‘Р¶ РЅРµ РЅР°Р№РґРµРЅ");
+      throw new AppError("NOT_FOUND", "Платёж не найден");
     }
 
     const orderLock = await tx.$queryRaw<Array<{ id: string }>>`
@@ -697,7 +697,7 @@ export async function recordRefund(
     `;
 
     if (orderLock.length === 0) {
-      throw new AppError("NOT_FOUND", "РџР»Р°С‚С‘Р¶ РЅРµ РЅР°Р№РґРµРЅ");
+      throw new AppError("NOT_FOUND", "Платёж не найден");
     }
 
     const order = await tx.order.findFirst({
@@ -716,7 +716,7 @@ export async function recordRefund(
     });
 
     if (!order) {
-      throw new AppError("NOT_FOUND", "РџР»Р°С‚С‘Р¶ РЅРµ РЅР°Р№РґРµРЅ");
+      throw new AppError("NOT_FOUND", "Платёж не найден");
     }
 
     const [paymentRefundSum, orderRefundSum] = await Promise.all([
@@ -745,7 +745,7 @@ export async function recordRefund(
     if (amount.greaterThan(refundableOnPayment)) {
       throw new AppError(
         "CONFLICT",
-        "РЎСѓРјРјР° РІРѕР·РІСЂР°С‚Р° РїСЂРµРІС‹С€Р°РµС‚ СЃСѓРјРјСѓ РїР»Р°С‚РµР¶Р°",
+        "Сумма возврата превышает сумму платежа",
         {
           details: {
             reason: "REFUND_EXCEEDS_PAYMENT",
@@ -764,7 +764,7 @@ export async function recordRefund(
     if (orderRefundedTotal.plus(amount).greaterThan(order.paidAmount)) {
       throw new AppError(
         "CONFLICT",
-        "РЎСѓРјРјР° РІРѕР·РІСЂР°С‚РѕРІ РїСЂРµРІС‹С€Р°РµС‚ РѕРїР»Р°С‡РµРЅРЅСѓСЋ СЃСѓРјРјСѓ Р·Р°РєР°Р·Р°",
+        "Сумма возвратов превышает оплаченную сумму заказа",
         {
           details: {
             reason: "REFUND_EXCEEDS_PAYMENT",
@@ -825,7 +825,7 @@ export async function recordRefund(
       });
     } catch (error) {
       if (isUniqueConstraintError(error)) {
-        throw new AppError("CONFLICT", "Р’РѕР·РІСЂР°С‚ СЃ С‚Р°РєРёРј РєР»СЋС‡РѕРј СѓР¶Рµ СЃСѓС‰РµСЃС‚РІСѓРµС‚", {
+        throw new AppError("CONFLICT", "Возврат с таким ключом уже существует", {
           details: { reason: "IDEMPOTENT_REPLAY", idempotencyKey: idempotencyKeyValue },
         });
       }
@@ -939,7 +939,7 @@ async function replayExistingRefund(
   });
 
   if (!refund) {
-    throw new AppError("NOT_FOUND", "РџР»Р°С‚С‘Р¶ РЅРµ РЅР°Р№РґРµРЅ");
+    throw new AppError("NOT_FOUND", "Платёж не найден");
   }
 
   const order = await loadOrderFinanceSummary(prisma, refund.orderId, user.workspaceId);
@@ -970,7 +970,7 @@ export async function getOrderFinance(
   assertCanViewFinance(user);
 
   if (!orderId) {
-    throw new AppError("VALIDATION_ERROR", "РќРµ СѓРєР°Р·Р°РЅ ID Р·Р°РєР°Р·Р°");
+    throw new AppError("VALIDATION_ERROR", "Не указан ID заказа");
   }
 
   const order = await prisma.order.findFirst({
@@ -989,7 +989,7 @@ export async function getOrderFinance(
   });
 
   if (!order) {
-    throw new AppError("NOT_FOUND", "Р—Р°РєР°Р· РЅРµ РЅР°Р№РґРµРЅ");
+    throw new AppError("NOT_FOUND", "Заказ не найден");
   }
 
   const [payments, refunds, ledger] = await Promise.all([
@@ -1071,7 +1071,7 @@ export async function getFinanceSummary(
   const parsed = financeSummaryQuerySchema.safeParse(query);
 
   if (!parsed.success) {
-    throw new AppError("VALIDATION_ERROR", "РќРµРєРѕСЂСЂРµРєС‚РЅС‹Рµ РїР°СЂР°РјРµС‚СЂС‹ Р·Р°РїСЂРѕСЃР°", {
+    throw new AppError("VALIDATION_ERROR", "Некорректные параметры запроса", {
       details: parsed.error.issues,
     });
   }
