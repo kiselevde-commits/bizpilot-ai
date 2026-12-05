@@ -3,19 +3,34 @@
  *
  * A second, independent Playwright config that drives the real Next.js server
  * over real HTTP instead of calling Route Handlers in-process. It deliberately
- * uses its own port so a running `playwright.config.ts` server (or a developer
- * `next dev` on 3000) is never disturbed or reused.
+ * uses its own fixed port so a running `playwright.config.ts` server (or a
+ * developer `next dev` on 3000) is never disturbed or reused.
+ *
+ * Port policy (C5b, 2026-12-06): the port is FIXED, never probed.
+ *
+ * The previous version picked the first free port in 3100..3119 at config load
+ * time. In CI (ubuntu-latest) that produced a real mismatch: the webServer
+ * plugin started the server on 3100 ("Starting WebServer process ... --port
+ * 3100", health 200 on :3100), while `use.baseURL` resolved to 3101 and every
+ * test request went to 3101 (ECONNREFUSED ::1:3101 / 127.0.0.1:3101).
+ * Evidence: run 47573711711, job log lines "Starting WebServer process ...
+ * --port 3100" and "→ GET http://localhost:3101/api/auth/csrf".
+ *
+ * A config that re-evaluates the port on every load can never keep
+ * `use.baseURL` and `webServer.url` in agreement, so probing is removed
+ * entirely: `PORT` is a pure function of the environment, and a busy port is a
+ * hard failure. Fail-closed is the point — a silent fallback to another port is
+ * exactly the failure mode this file used to have.
+ *
+ * Override with `HTTP_LIVE_PORT` for a developer machine where 3100 is busy.
  */
-import { spawnSync } from "node:child_process";
-import { createServer } from "node:net";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "@playwright/test";
 import { assertIsolatedTestDatabase } from "./tests/helpers/test-database-guard";
 
-/** Ports are probed in this order; the first free one wins. */
-const PREFERRED_PORT = 3100;
-const PORT_PROBES = 20;
+/** The only port this suite ever listens on unless HTTP_LIVE_PORT is set. */
+const DEFAULT_PORT = 3100;
 
 const HEALTH_PATH = "/api/ai/health";
 
@@ -47,6 +62,8 @@ function loadDotEnv(): void {
       value = value.slice(1, -1);
     }
 
+    // Never overwrite an already-exported value: CI supplies DATABASE_URL and
+    // friends through the job env, and .env.test carries only local defaults.
     if (process.env[key] === undefined) {
       process.env[key] = value;
     }
@@ -54,43 +71,27 @@ function loadDotEnv(): void {
 }
 
 /**
- * A synchronous refusal for an unusable port. Inline `await` is not allowed in
- * a Playwright config (it is imported, not awaited), so the bind probe runs
- * synchronously through a tiny helper-free check.
+ * Deterministic port: no probing, no fallback.
+ *
+ * A busy port makes Playwright's webServer readiness probe fail with an
+ * explicit message instead of silently migrating the suite to another port.
  */
-function isPortFree(port: number): boolean {
-  // Synchronous bind probe: try to start a listener, then close it. Node has no
-  // synchronous `listen`, so the free-port decision is made by trying a real
-  // connection instead — a refused connection means nothing is listening.
-  const script = `
-    const net = require("node:net");
-    const server = net.createServer();
-    server.once("error", () => process.exit(1));
-    server.listen(${port}, "127.0.0.1", () => {
-      server.close(() => process.exit(0));
-    });
-  `;
+function resolvePort(raw: string | undefined): number {
+  const value = (raw ?? "").trim();
 
-  const result = spawnSync(process.execPath, ["-e", script], {
-    encoding: "utf8",
-    timeout: 10_000,
-  });
-
-  return result.status === 0;
-}
-
-function resolveFreePort(): number {
-  for (let offset = 0; offset < PORT_PROBES; offset += 1) {
-    const port = PREFERRED_PORT + offset;
-
-    if (isPortFree(port)) {
-      return port;
-    }
+  if (value === "") {
+    return DEFAULT_PORT;
   }
 
-  throw new Error(
-    `HTTP security suite: no free port in ${PREFERRED_PORT}-${PREFERRED_PORT + PORT_PROBES - 1}.`,
-  );
+  const port = Number(value);
+
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(
+      `HTTP security suite: HTTP_LIVE_PORT must be an integer in 1..65535 (got ${JSON.stringify(raw)}).`,
+    );
+  }
+
+  return port;
 }
 
 loadDotEnv();
@@ -110,12 +111,12 @@ assertIsolatedTestDatabase({
   NODE_ENV: process.env.NODE_ENV,
 });
 
-const PORT = resolveFreePort();
-const baseURL = `http://localhost:${PORT}`;
+const port = resolvePort(process.env.HTTP_LIVE_PORT);
+const baseURL = `http://localhost:${port}`;
 
-// Keep the probe honest: if the chosen port became busy after the check, the
-// server start fails instead of silently attaching to another process.
-void createServer;
+// One origin for both the tests and the readiness probe, computed once so
+// `use.baseURL` and `webServer.url` can never disagree.
+process.env.PLAYWRIGHT_TEST_BASE_URL = baseURL;
 
 export default defineConfig({
   testDir: "./tests/http-live",
@@ -152,7 +153,7 @@ export default defineConfig({
     // `env` is passed. The runner below starts Next.js with `NODE_ENV=test`
     // (Next.js then loads `.env.test` instead of `.env.local`) and pins the
     // validated target into the child environment.
-    command: `node scripts/run-http-live-server.mjs --port ${PORT}`,
+    command: `node scripts/run-http-live-server.mjs --port ${port}`,
     url: `${baseURL}${HEALTH_PATH}`,
     reuseExistingServer: false,
     timeout: 300_000,
