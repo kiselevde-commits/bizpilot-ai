@@ -124,6 +124,93 @@ jobs:
         run: pnpm exec prisma migrate deploy
       - run: pnpm test:integration:stable
 
+  http-live:
+    name: Live HTTP security (PostgreSQL)
+    runs-on: ubuntu-latest
+    # Owner decision D-009.5: the live HTTP suite is reported first and is not a
+    # merge gate yet. It must stay green on several runs before promotion.
+    # temporary: promoted to merge-gate after stability confirmation (owner decision D-009.5)
+    continue-on-error: true
+    needs: [lint, typecheck, unit]
+    env:
+      # scripts/run-http-live-server.mjs fail-closes on anything that is not
+      # exactly 127.0.0.1:54329/bizpilot_test, so the service below is published
+      # on 54329 instead of the integration job's 5432. Jobs use separate
+      # runners, so the two mappings never collide.
+      DATABASE_URL: "postgresql://bizpilot:bizpilot_ci_password@127.0.0.1:54329/bizpilot_test?schema=public"
+      TEST_DATABASE_URL: "postgresql://bizpilot:bizpilot_ci_password@127.0.0.1:54329/bizpilot_test?schema=public"
+      SHADOW_DATABASE_URL: "postgresql://bizpilot:bizpilot_ci_password@127.0.0.1:54329/bizpilot_test_shadow?schema=public"
+    services:
+      postgres:
+        image: postgres:16.16-alpine
+        env:
+          POSTGRES_USER: bizpilot
+          POSTGRES_PASSWORD: bizpilot_ci_password
+          POSTGRES_DB: bizpilot_test
+        ports:
+          # The live runner pins host port 54329; the container still listens
+          # on the standard 5432.
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U bizpilot -d bizpilot_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec prisma generate
+      - name: Apply migrations
+        run: pnpm exec prisma migrate deploy
+      - name: Seed demo data
+        # The live HTTP suites sign in as the seeded demo users
+        # (admin/manager/operator@demo.local), so the isolated database must be
+        # seeded after migrations. SEED_ADMIN_PASSWORD comes from the workflow
+        # env and is a non-secret CI dummy.
+        run: pnpm exec prisma db seed
+      - name: Generate per-run test-only hook token
+        run: |
+          # Ephemeral secret for the test-only rate-limit reset hook. It is
+          # exported to the Playwright process and inherited by the live server;
+          # GitHub secrets are not required and the value is never committed.
+          echo "TEST_ONLY_HOOK_TOKEN=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+      - name: Prepare .env.test for the live server runner
+        run: |
+          # The runner refuses to start without a .env.test on disk and reads
+          # DATABASE_URL/TEST_DATABASE_URL from it. The file is gitignored
+          # locally; in CI it is generated per run. TEST_ONLY_HOOK_TOKEN is
+          # intentionally not written here: both processes already receive it
+          # from $GITHUB_ENV, and a stale file value would desynchronise them.
+          cat > .env.test <<'EOF'
+          DATABASE_URL=postgresql://bizpilot:bizpilot_ci_password@127.0.0.1:54329/bizpilot_test?schema=public
+          TEST_DATABASE_URL=postgresql://bizpilot:bizpilot_ci_password@127.0.0.1:54329/bizpilot_test?schema=public
+          SHADOW_DATABASE_URL=postgresql://bizpilot:bizpilot_ci_password@127.0.0.1:54329/bizpilot_test_shadow?schema=public
+          EOF
+      - name: Run live HTTP suite
+        # API-only Playwright tests: no browser binary is required.
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          pnpm exec playwright test --config=playwright.http.config.ts 2>&1 | tee http-live.log
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: http-live-artifacts
+          path: |
+            test-results/http-live
+            playwright-report
+            http-live.log
+          if-no-files-found: ignore
+          retention-days: 7
+
   build:
     name: Production build
     runs-on: ubuntu-latest
