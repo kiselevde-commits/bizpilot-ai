@@ -97,16 +97,62 @@ export type AIProviderErrorKind = "invalid-response";
 export class AIProviderError extends Error {
   readonly status?: number;
   readonly kind?: AIProviderErrorKind;
+  /**
+   * Milliseconds requested by the provider via Retry-After (0 when absent).
+   * It is advisory input for the service backoff, never trusted beyond the
+   * shared deadline, and it is not a provider response body.
+   */
+  readonly retryAfterMs?: number;
 
   constructor(
     message: string,
-    options?: { status?: number; cause?: unknown; kind?: AIProviderErrorKind },
+    options?: {
+      status?: number;
+      cause?: unknown;
+      kind?: AIProviderErrorKind;
+      retryAfterMs?: number;
+    },
   ) {
     super(message, { cause: options?.cause });
     this.name = "AIProviderError";
     this.status = options?.status;
     this.kind = options?.kind;
+    this.retryAfterMs = options?.retryAfterMs;
   }
+}
+
+/** Upper bound for an honoured Retry-After, so a broken header cannot stall a run. */
+const MAX_RETRY_AFTER_MS = 120_000;
+
+/**
+ * Parses an HTTP Retry-After header into milliseconds.
+ *
+ * Supports both RFC 9110 forms: delta-seconds and an HTTP-date. Anything else
+ * (empty, negative, garbage, absurdly large) is ignored instead of guessed, so
+ * a hostile or broken header cannot stall the retry loop.
+ */
+export function parseRetryAfterMs(value: string | null, now: number = Date.now()): number {
+  if (typeof value !== "string") {
+    return 0;
+  }
+
+  const trimmed = value.trim();
+
+  if (trimmed.length === 0) {
+    return 0;
+  }
+
+  if (/^\d+$/.test(trimmed)) {
+    return Math.min(Number(trimmed) * 1000, MAX_RETRY_AFTER_MS);
+  }
+
+  const at = Date.parse(trimmed);
+
+  if (Number.isNaN(at)) {
+    return 0;
+  }
+
+  return Math.min(Math.max(at - now, 0), MAX_RETRY_AFTER_MS);
 }
 
 /**
@@ -398,6 +444,7 @@ class OpenAICompatibleProvider implements AIProvider {
 
         throw new AIProviderError(`AI provider error: HTTP ${res.status}`, {
           status: res.status,
+          retryAfterMs: parseRetryAfterMs(res.headers.get("retry-after")),
         });
       }
 

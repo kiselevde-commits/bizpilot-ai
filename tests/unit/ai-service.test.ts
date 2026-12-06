@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { Prisma } from "@prisma/client";
-import { AIService } from "@/services/ai.service";
+import { AIService, computeBackoffMs } from "@/services/ai.service";
+import { parseRetryAfterMs } from "@/lib/ai/provider";
 import { AIProviderError, MockAIProvider, buildAIProvider, type AIProvider } from "@/lib/ai/provider";
 import type { SessionUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
@@ -1177,6 +1178,51 @@ describe("AIService per-attempt history (D-010)", () => {
   });
 });
 
+describe("computeBackoffMs", () => {
+  it("exponential from base 500", () => {
+    expect(computeBackoffMs({ attempt: 0 })).toBe(500);
+    expect(computeBackoffMs({ attempt: 1 })).toBe(1000);
+    expect(computeBackoffMs({ attempt: 2 })).toBe(2000);
+  });
+
+  it("honours Retry-After when present", () => {
+    expect(computeBackoffMs({ attempt: 1, retryAfterMs: 1234 })).toBe(1234);
+  });
+
+  it("ignores invalid / non-positive Retry-After", () => {
+    expect(computeBackoffMs({ attempt: 1, retryAfterMs: -100 })).toBe(1000);
+    expect(computeBackoffMs({ attempt: 1, retryAfterMs: NaN })).toBe(1000);
+    expect(computeBackoffMs({ attempt: 1, retryAfterMs: null })).toBe(1000);
+  });
+
+  it("clamps Retry-After to the hard cap", () => {
+    expect(computeBackoffMs({ attempt: 0, retryAfterMs: 10 * 60_000 })).toBe(30_000);
+  });
+});
+
+describe("parseRetryAfterMs", () => {
+  it("parses delta-seconds", () => {
+    expect(parseRetryAfterMs("7")).toBe(7000);
+  });
+
+  it("parses an HTTP-date relative to now", () => {
+    const now = Date.parse("2026-12-06T10:00:00Z");
+    const at = new Date(now + 5000).toUTCString();
+    expect(parseRetryAfterMs(at, now)).toBe(5000);
+  });
+
+  it("returns 0 for empty, negative, or garbage", () => {
+    expect(parseRetryAfterMs(null)).toBe(0);
+    expect(parseRetryAfterMs("  ")).toBe(0);
+    expect(parseRetryAfterMs("-3")).toBe(0);
+    expect(parseRetryAfterMs("soon")).toBe(0);
+  });
+
+  it("caps absurdly large values", () => {
+    expect(parseRetryAfterMs("99999")).toBe(120_000);
+  });
+});
+
 describe("AIService retry policy (G.8.4)", () => {
   const validAnalysis = {
     summary: "Резюме",
@@ -1233,6 +1279,105 @@ describe("AIService retry policy (G.8.4)", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]![0].data.status).toBe("FAILED");
     expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_HTTP_401");
+  });
+
+    it("Retry-After honoured: пауза не меньше retryAfterMs", async () => {
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+    const analyze = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new AIProviderError("AI provider error: HTTP 429", { status: 429, retryAfterMs: 2000 }),
+      )
+      .mockResolvedValueOnce({
+        result: validAnalysis,
+        tokensInput: 1,
+        tokensOutput: 1,
+      });
+    const service = new AIService(
+      { name: "retry-policy", model: "retry-model", analyze, generateReply: vi.fn() },
+      3,
+      30_000,
+    );
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).resolves.toBeTruthy();
+
+    const waits = delay.mock.calls.map((c) => c[1]).filter((ms) => typeof ms === "number" && ms === 2000);
+    expect(waits.length).toBeGreaterThanOrEqual(1);
+    delay.mockRestore();
+  });
+
+  it("429 без Retry-After: экспоненциальная пауза (500ms) между попытками", async () => {
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+    const analyze = vi
+      .fn()
+      .mockRejectedValueOnce(new AIProviderError("AI provider error: HTTP 429", { status: 429 }))
+      .mockResolvedValueOnce({ result: validAnalysis, tokensInput: 1, tokensOutput: 1 });
+    const service = new AIService(
+      { name: "retry-policy", model: "retry-model", analyze, generateReply: vi.fn() },
+      3,
+      30_000,
+    );
+
+    await expect(
+      service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).resolves.toBeTruthy();
+
+    const waits = delay.mock.calls.map((c) => c[1]).filter((ms) => ms === 500);
+    expect(waits.length).toBeGreaterThanOrEqual(1);
+    delay.mockRestore();
+  });
+
+  it("Retry-After больше бюджета дедлайна: пауза не выполняется, попытка продолжается без sleep", async () => {
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+    const analyze = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new AIProviderError("AI provider error: HTTP 429", { status: 429, retryAfterMs: 60_000 }),
+      )
+      .mockResolvedValueOnce({ result: validAnalysis, tokensInput: 1, tokensOutput: 1 });
+    const service = new AIService(
+      { name: "retry-policy", model: "retry-model", analyze, generateReply: vi.fn() },
+      3,
+      5_000,
+    );
+
+    let ok = false;
+    try {
+      await service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+
+    const bigWaits = delay.mock.calls.map((c) => c[1]).filter((ms) => ms === 60_000);
+    expect(bigWaits.length).toBe(0);
+    expect(ok).toBe(true);
+    delay.mockRestore();
+  });
+
+  it("generateReply 429 с Retry-After: пауза не меньше retryAfterMs", async () => {
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+    const generateReply = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new AIProviderError("AI provider error: HTTP 429", { status: 429, retryAfterMs: 1500 }),
+      )
+      .mockResolvedValueOnce({ result: { draftReply: "Ответ" }, tokensInput: 1, tokensOutput: 1 });
+    const service = new AIService(
+      { name: "retry-policy", model: "retry-model", analyze: vi.fn(), generateReply },
+      3,
+      30_000,
+    );
+
+    await expect(
+      service.generateReply({ text: "Текст", leadId: mockLeadId }, adminUser),
+    ).resolves.toBeTruthy();
+
+    const waits = delay.mock.calls.map((c) => c[1]).filter((ms) => ms === 1500);
+    expect(waits.length).toBeGreaterThanOrEqual(1);
+    delay.mockRestore();
   });
 
   it("429: две попытки", async () => {

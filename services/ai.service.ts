@@ -35,6 +35,36 @@ const RETRY_COUNT = 1;
  */
 const MIN_ATTEMPT_BUDGET_MS = 1000;
 
+const RETRY_BASE_DELAY_MS = 500;
+const MAX_RETRY_DELAY_MS = 30_000;
+
+/**
+ * Delay before the next provider attempt.
+ *
+ * A provider-supplied Retry-After wins (clamped to MAX_RETRY_DELAY_MS);
+ * otherwise the delay grows exponentially as base * 2^attempt. The caller
+ * still caps the result at the shared deadline budget, so this helper stays
+ * pure and unit-testable.
+ */
+export function computeBackoffMs(input: {
+  attempt: number;
+  retryAfterMs?: number | null;
+  baseDelayMs?: number;
+}): number {
+  const base = input.baseDelayMs ?? RETRY_BASE_DELAY_MS;
+  const exponential = base * 2 ** Math.max(0, input.attempt);
+  const requested =
+    typeof input.retryAfterMs === "number" && Number.isFinite(input.retryAfterMs) && input.retryAfterMs > 0
+      ? input.retryAfterMs
+      : 0;
+  const chosen = requested > 0 ? requested : exponential;
+  return Math.min(chosen, MAX_RETRY_DELAY_MS);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
+}
+
 export type AnalyzeInput = {
   text: string;
   leadId: string;
@@ -205,6 +235,11 @@ export class AIService {
         lastError = error;
 
         if (attempt < this.retryCount && this.isRetryableProviderError(error)) {
+          await this.waitBeforeRetry({
+            attempt,
+            error,
+            remainingMs: totalDeadlineMs - Date.now(),
+          });
           continue;
         }
 
@@ -382,6 +417,11 @@ export class AIService {
         lastError = error;
 
         if (attempt < this.retryCount && this.isRetryableProviderError(error)) {
+          await this.waitBeforeRetry({
+            attempt,
+            error,
+            remainingMs: totalDeadlineMs - Date.now(),
+          });
           continue;
         }
 
@@ -738,6 +778,28 @@ export class AIService {
 
   private getModel(): string {
     return this.provider?.model ?? "unknown";
+  }
+
+  /**
+   * Backs off before the next provider attempt and never sleeps past the
+   * shared deadline. A delay that would consume the whole budget is skipped;
+   * the loop guard (MIN_ATTEMPT_BUDGET_MS) then ends the retry sequence.
+   */
+  private async waitBeforeRetry(input: {
+    attempt: number;
+    error: unknown;
+    remainingMs: number;
+  }): Promise<void> {
+    const retryAfterMs =
+      input.error instanceof AIProviderError ? input.error.retryAfterMs : undefined;
+    const delay = computeBackoffMs({ attempt: input.attempt, retryAfterMs });
+    const budget = input.remainingMs - MIN_ATTEMPT_BUDGET_MS;
+
+    if (budget <= 0 || delay > budget) {
+      return;
+    }
+
+    await sleep(delay);
   }
 
   private isRetryableProviderError(error: unknown): boolean {
