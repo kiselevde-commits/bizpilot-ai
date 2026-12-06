@@ -986,10 +986,11 @@ describe("AIService per-attempt history (D-010)", () => {
     });
     (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
 
-    // start/end каждой попытки и проверка дедлайна перед ними:
-    // deadline=1000, remaining/start=1000, конец=1000; пауза перед повтором
-    // не съедает виртуальное время; remaining/start=5000, конец=5012.
-    const clock = [1000, 1000, 1000, 1000, 5000, 5000, 5012];
+    // Две попытки. Попытка: deadline, remaining, start -> замер durationMs,
+    // затем Date.now() в waitBeforeRetry. Пауза перед повтором виртуальное
+    // время не двигает; второй попытке даём дедлайн 1001, чтобы проверка
+    // минимального бюджета не срабатывала.
+    const clock = [1000, 1000, 1000, 1012, 1000, 1001, 5000, 5000, 5033];
     let tick = 0;
     vi.spyOn(Date, "now").mockImplementation(() => clock[tick++] ?? 5033);
 
@@ -998,7 +999,7 @@ describe("AIService per-attempt history (D-010)", () => {
     ).rejects.toMatchObject({ code: "AI_PROVIDER_ERROR" });
 
     expect(tick).toBe(7);
-    expect(createCalls().map(([arg]) => arg.data.durationMs)).toEqual([0, 12]);
+    expect(createCalls().map(([arg]) => arg.data.durationMs)).toEqual([12, 33]);
   });
 
   it("ошибка записи FAILED не маскирует ошибку провайдера и не логирует тело", async () => {
