@@ -16,6 +16,8 @@ vi.mock("@/lib/database/prisma", () => ({
       create: vi.fn(),
       findMany: vi.fn(),
       count: vi.fn(),
+      updateMany: vi.fn(),
+      deleteMany: vi.fn(),
     },
     automationEvent: {
       findFirst: vi.fn(),

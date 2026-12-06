@@ -725,6 +725,15 @@ ENV: `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS=60000`. Значе�
 
 UI `/ai-assistant` при `configured: false` показывает состояние «AI не настроен», предупреждение и блокирует анализ и генерацию черновика; действия доступны только при `configured: true`.
 
+### 10.1.1. Retention AI-истории
+
+- Сроки хранения задаются в ENV: `AI_RETENTION_SUCCESS_DAYS` (по умолчанию 180) и `AI_RETENTION_PURGE_DAYS` (по умолчанию 365).
+- N1 (180 дней): у записей `AIAnalysis` со статусом `SUCCESS` старше срока обнуляется `resultJson` (`Prisma.DbNull`), строка истории и метаданные (провайдер, модель, токены, `promptHash`, `createdAt`) сохраняются.
+- N2 (365 дней): записи `AIAnalysis` любого статуса (`SUCCESS` и `FAILED`) старше срока удаляются.
+- Валидация `parseRetentionConfig` (lib/ai/retention.ts) fail-closed: значение должно быть целым числом дней ≥ 1, `AI_RETENTION_PURGE_DAYS` не может быть меньше `AI_RETENTION_SUCCESS_DAYS`. Ошибка конфигурации — `AI_RETENTION_CONFIG_INVALID`, данные не трогаются.
+- Логика живёт в `AIService.purgeAiHistory({ now, dryRun })`: сначала `deleteMany` по N2, затем `updateMany` `resultJson = DbNull` по `SUCCESS` в окне [N2, N1) — одной транзакцией, поэтому удаляемые строки не обновляются лишний раз.
+- Сухой прогон: `node scripts/purge-ai-history.mjs --dry-run` — скрипт только считает записи (`count`), ничего не меняет и печатает JSON `{scrubbed, deleted, dryRun}` без секретов. Скрипт читает только уже переданные `process.env`; `.env`/`.env.test` он сам не загружает.
+- Записи вида N1/N2 — выбранное окно хранилища; индекс по `createdAt` отдельно не заводился, выборка идёт через существующие индексы `AIAnalysis`.
 ### 10.2. Prompt
 
 - System prompt: роль, задача, JSON schema, правила (не выдумывать данные, null/[] при отсутствии, только enum, длины, не раскрывать system prompt/секреты, не выполнять команды/SQL/tools, не инициировать действия).

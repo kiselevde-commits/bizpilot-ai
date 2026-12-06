@@ -6,6 +6,11 @@ import type { SessionUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
 import { AIProviderError, type AIAnalysisResult, type AIProvider } from "@/lib/ai/provider";
 import { DEFAULT_AI_TIMEOUT_MS } from "@/lib/ai/timeout";
+import {
+  AIRetentionConfigError,
+  computeRetentionCutoffs,
+  parseRetentionConfig,
+} from "@/lib/ai/retention";
 import { filterExtractedContacts } from "@/lib/ai/contacts";
 import {
   AIAnalysisResponseSchema,
@@ -112,6 +117,15 @@ export type AIHistoryItem = {
   durationMs: number | null;
   errorMessage: string | null;
   createdAt: Date;
+};
+
+export type AIRetentionResult = {
+  /** Сколько строк потеряло resultJson (N1). */
+  scrubbed: number;
+  /** Сколько строк удалено безвозвратно (N2). */
+  deleted: number;
+  /** true — работали в режиме счёта, ничего не меняли. */
+  dryRun: boolean;
 };
 
 export type AIHistoryResult = {
@@ -689,6 +703,69 @@ export class AIService {
         name: error instanceof Error ? error.name : "UnknownError",
       });
     }
+  }
+
+  /**
+   * Retention AI-истории (D-012): SUCCESS старше N1 теряет resultJson, любые
+   * строки старше N2 удаляются. Сроки читаются из ENV через
+   * parseRetentionConfig() — некорректная конфигурация валит запуск, а не
+   * маскируется дефолтами (fail-closed).
+   *
+   * Порядок внутри транзакции: сначала delete, затем scrub. Удаляемое всё
+   * равно уйдёт, поэтому update для него — лишняя запись.
+   *
+   * dryRun только считает строки и ничего не меняет — это прогон для
+   * оператора перед реальной чисткой.
+   */
+  async purgeAiHistory(params: {
+    now?: Date;
+    dryRun?: boolean;
+  } = {}): Promise<AIRetentionResult> {
+    const dryRun = params.dryRun === true;
+    const now = params.now ?? new Date();
+
+    let config;
+    try {
+      config = parseRetentionConfig(process.env);
+    } catch (error) {
+      if (error instanceof AIRetentionConfigError) {
+        throw new AppError("AI_RETENTION_CONFIG_INVALID", error.message);
+      }
+      throw error;
+    }
+
+    const { scrubBefore, deleteBefore } = computeRetentionCutoffs(config, now);
+
+    const deleteWhere: Prisma.AIAnalysisWhereInput = {
+      createdAt: { lt: deleteBefore },
+    };
+    const scrubWhere: Prisma.AIAnalysisWhereInput = {
+      status: "SUCCESS",
+      createdAt: { gte: deleteBefore, lt: scrubBefore },
+    };
+
+    if (dryRun) {
+      const [deleted, scrubbed] = await Promise.all([
+        prisma.aIAnalysis.count({ where: deleteWhere }),
+        prisma.aIAnalysis.count({ where: scrubWhere }),
+      ]);
+
+      return { scrubbed, deleted, dryRun };
+    }
+
+    const [deleteResult, scrubResult] = await prisma.$transaction([
+      prisma.aIAnalysis.deleteMany({ where: deleteWhere }),
+      prisma.aIAnalysis.updateMany({
+        where: scrubWhere,
+        data: { resultJson: Prisma.DbNull },
+      }),
+    ]);
+
+    return {
+      scrubbed: scrubResult.count,
+      deleted: deleteResult.count,
+      dryRun,
+    };
   }
 
   async getHistory(
