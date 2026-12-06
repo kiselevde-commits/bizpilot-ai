@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { computeBackoffMs } from "@/services/ai.service";
 import { parseRetryAfterMs } from "@/lib/ai/provider";
 
@@ -16,6 +16,13 @@ import { parseRetryAfterMs } from "@/lib/ai/provider";
  * tests/unit/ai-service.test.ts ("Retry-After больше бюджета дедлайна: ...").
  * `computeBackoffMs` only knows the hard cap MAX_RETRY_DELAY_MS.
  */
+
+/**
+ * IEEE-754 makes `base * 2^attempt * factor` inexact for some samples (e.g.
+ * 1000 * 1.2 === 1200.0000000000002), so decimals are compared at millisecond
+ * resolution. Anything coarser than 1ms would hide a real jitter regression.
+ */
+const approx = (ms: number): number => Math.round(ms * 1000) / 1000;
 
 const mid = (): number => 0.5;
 const low = (): number => 0;
@@ -65,22 +72,22 @@ describe("computeBackoffMs: attempt normalisation", () => {
 
 describe("computeBackoffMs: jitter window", () => {
   it("applies a symmetric +/-20% window at attempt 1 (nominal 1000ms)", () => {
-    expect(computeBackoffMs({ attempt: 1, random: low })).toBe(800);
-    expect(computeBackoffMs({ attempt: 1, random: mid })).toBe(1000);
-    expect(computeBackoffMs({ attempt: 1, random: high })).toBe(1200);
+    expect(approx(computeBackoffMs({ attempt: 1, random: low }))).toBe(800);
+    expect(approx(computeBackoffMs({ attempt: 1, random: mid }))).toBe(1000);
+    expect(approx(computeBackoffMs({ attempt: 1, random: high }))).toBe(1200);
   });
 
   it("stays within the window for an arbitrary sample", () => {
     const value = computeBackoffMs({ attempt: 2, random: () => 0.25 });
     // nominal 2000ms, factor = 1 - 0.2 + 0.25 * 0.4 = 0.9
-    expect(value).toBe(1800);
+    expect(approx(value)).toBe(1800);
     expect(value).toBeGreaterThanOrEqual(1600);
     expect(value).toBeLessThanOrEqual(2400);
   });
 
   it("clamps a sample outside [0, 1] instead of overshooting the window", () => {
-    expect(computeBackoffMs({ attempt: 1, random: () => 5 })).toBe(1200);
-    expect(computeBackoffMs({ attempt: 1, random: () => -5 })).toBe(800);
+    expect(approx(computeBackoffMs({ attempt: 1, random: () => 5 }))).toBe(1200);
+    expect(approx(computeBackoffMs({ attempt: 1, random: () => -5 }))).toBe(800);
   });
 
   it("never exceeds the hard cap after jitter is applied", () => {
