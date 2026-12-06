@@ -987,8 +987,9 @@ describe("AIService per-attempt history (D-010)", () => {
     (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
 
     // start/end каждой попытки и проверка дедлайна перед ними:
-    // deadline=1000, remaining/start=1000, конец=1012; remaining/start=5000, конец=5033.
-    const clock = [1000, 1000, 1000, 1012, 5000, 5000, 5033];
+    // deadline=1000, remaining/start=1000, конец=1000; пауза перед повтором
+    // не съедает виртуальное время; remaining/start=5000, конец=5033.
+    const clock = [1000, 1000, 1000, 1000, 5000, 5000, 5033];
     let tick = 0;
     vi.spyOn(Date, "now").mockImplementation(() => clock[tick++] ?? 5033);
 
@@ -1281,8 +1282,8 @@ describe("AIService retry policy (G.8.4)", () => {
     expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_HTTP_401");
   });
 
-    it("Retry-After honoured: пауза не меньше retryAfterMs", async () => {
-    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+  it("Retry-After honoured: пауза не меньше retryAfterMs", async () => {
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation((fn: () => void) => { fn(); return 0 as never; });
     const analyze = vi
       .fn()
       .mockRejectedValueOnce(
@@ -1309,7 +1310,7 @@ describe("AIService retry policy (G.8.4)", () => {
   });
 
   it("429 без Retry-After: экспоненциальная пауза (500ms) между попытками", async () => {
-    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation((fn: () => void) => { fn(); return 0 as never; });
     const analyze = vi
       .fn()
       .mockRejectedValueOnce(new AIProviderError("AI provider error: HTTP 429", { status: 429 }))
@@ -1330,7 +1331,7 @@ describe("AIService retry policy (G.8.4)", () => {
   });
 
   it("Retry-After больше бюджета дедлайна: пауза не выполняется, попытка продолжается без sleep", async () => {
-    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation((fn: () => void) => { fn(); return 0 as never; });
     const analyze = vi
       .fn()
       .mockRejectedValueOnce(
@@ -1358,7 +1359,7 @@ describe("AIService retry policy (G.8.4)", () => {
   });
 
   it("generateReply 429 с Retry-After: пауза не меньше retryAfterMs", async () => {
-    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation(() => 0 as never);
+    const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation((fn: () => void) => { fn(); return 0 as never; });
     const generateReply = vi
       .fn()
       .mockRejectedValueOnce(
