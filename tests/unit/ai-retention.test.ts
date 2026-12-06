@@ -11,6 +11,7 @@ vi.mock("@/lib/database/prisma", () => ({
   },
 }));
 
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/database/prisma";
 import { AIService } from "@/services/ai.service";
 import {
@@ -129,7 +130,7 @@ describe("AIService.purgeAiHistory", () => {
     expect(updateArg.where.createdAt.lt.toISOString()).toBe(
       new Date(NOW.getTime() - 180 * DAY_MS).toISOString(),
     );
-    expect(updateArg.data.resultJson).toBeNull();
+    expect(updateArg.data.resultJson).toBe(Prisma.DbNull);
   });
 
   it("delete выполняется раньше scrub", async () => {
