@@ -91,10 +91,19 @@ describe("computeBackoffMs: jitter window", () => {
   });
 
   it("never exceeds the hard cap after jitter is applied", () => {
-    // attempt 6 -> 500 * 64 = 32_000 nominal, above the 30_000 cap.
+    // attempt 7 -> 500 * 128 = 64_000 nominal; even the widest downward jitter
+    // sample (0.8x -> 51_200) stays above the 30_000 cap, so the cap must win.
+    expect(computeBackoffMs({ attempt: 7, random: mid })).toBe(30_000);
+    expect(computeBackoffMs({ attempt: 7, random: high })).toBe(30_000);
+    expect(computeBackoffMs({ attempt: 7, random: low })).toBe(30_000);
+  });
+
+  it("caps after jitter, not before: a sample that would dip below the cap is kept", () => {
+    // attempt 6 -> 500 * 64 = 32_000 nominal. Jitter is applied first, so the
+    // low sample yields 25_600 and is NOT clamped up; the cap only trims.
+    expect(approx(computeBackoffMs({ attempt: 6, random: low }))).toBe(25_600);
     expect(computeBackoffMs({ attempt: 6, random: mid })).toBe(30_000);
     expect(computeBackoffMs({ attempt: 6, random: high })).toBe(30_000);
-    expect(computeBackoffMs({ attempt: 6, random: low })).toBe(30_000);
   });
 
   it("defaults to Math.random without throwing and stays bounded", () => {
@@ -130,8 +139,8 @@ describe("computeBackoffMs: Retry-After is honoured and never jittered", () => {
   });
 
   it("jitters the fallback branch when Retry-After is unusable", () => {
-    expect(computeBackoffMs({ attempt: 1, retryAfterMs: -500, random: low })).toBe(800);
-    expect(computeBackoffMs({ attempt: 1, retryAfterMs: Number.NaN, random: high })).toBe(1200);
+    expect(approx(computeBackoffMs({ attempt: 1, retryAfterMs: -500, random: low }))).toBe(800);
+    expect(approx(computeBackoffMs({ attempt: 1, retryAfterMs: Number.NaN, random: high }))).toBe(1200);
   });
 });
 

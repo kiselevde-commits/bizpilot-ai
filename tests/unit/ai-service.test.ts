@@ -1267,7 +1267,7 @@ describe("AIService retry policy (G.8.4)", () => {
     delay.mockRestore();
   });
 
-  it("429 без Retry-After: экспоненциальная пауза (500ms) между попытками", async () => {
+  it("429 без Retry-After: экспоненциальная пауза (500ms +/- jitter) между попытками", async () => {
     const delay = vi.spyOn(globalThis, "setTimeout").mockImplementation((fn: () => void) => { fn(); return 0 as never; });
     const analyze = vi
       .fn()
@@ -1283,7 +1283,11 @@ describe("AIService retry policy (G.8.4)", () => {
       service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
     ).resolves.toBeTruthy();
 
-    const waits = delay.mock.calls.map((c) => c[1]).filter((ms) => ms === 500);
+    // The exponential branch is jittered (+/-20%), so the delay lands in
+    // [400, 600) instead of exactly 500ms. Assert the window, not one number.
+    const waits = delay.mock.calls
+      .map((c) => c[1])
+      .filter((ms): ms is number => typeof ms === "number" && ms >= 400 && ms <= 600);
     expect(waits.length).toBeGreaterThanOrEqual(1);
     delay.mockRestore();
   });
