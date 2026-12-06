@@ -988,8 +988,8 @@ describe("AIService per-attempt history (D-010)", () => {
 
     // start/end каждой попытки и проверка дедлайна перед ними:
     // deadline=1000, remaining/start=1000, конец=1000; пауза перед повтором
-    // не съедает виртуальное время; remaining/start=5000, конец=5033.
-    const clock = [1000, 1000, 1000, 1000, 5000, 5000, 5033];
+    // не съедает виртуальное время; remaining/start=5000, конец=5012.
+    const clock = [1000, 1000, 1000, 1000, 5000, 5000, 5012];
     let tick = 0;
     vi.spyOn(Date, "now").mockImplementation(() => clock[tick++] ?? 5033);
 
@@ -998,7 +998,7 @@ describe("AIService per-attempt history (D-010)", () => {
     ).rejects.toMatchObject({ code: "AI_PROVIDER_ERROR" });
 
     expect(tick).toBe(7);
-    expect(createCalls().map(([arg]) => arg.data.durationMs)).toEqual([12, 33]);
+    expect(createCalls().map(([arg]) => arg.data.durationMs)).toEqual([0, 12]);
   });
 
   it("ошибка записи FAILED не маскирует ошибку провайдера и не логирует тело", async () => {
