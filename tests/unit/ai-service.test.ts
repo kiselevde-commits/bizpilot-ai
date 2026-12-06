@@ -986,13 +986,13 @@ describe("AIService per-attempt history (D-010)", () => {
     });
     (prisma.lead.findFirst as ReturnType<typeof vi.fn>).mockResolvedValue({ id: mockLeadId });
 
-    // Две попытки. Попытка: deadline, remaining, start -> замер durationMs,
-    // затем Date.now() в waitBeforeRetry. Пауза перед повтором виртуальное
-    // время не двигает; второй попытке даём дедлайн 1001, чтобы проверка
-    // минимального бюджета не срабатывала.
-    const clock = [1000, 1000, 1000, 1012, 1000, 1001, 5000, 5000, 5033];
+    // По попытке: deadline, remaining, start -> замер durationMs, затем
+    // Date.now() в waitBeforeRetry. Пауза перед повтором виртуальное время
+    // не двигает. У попыток дедлайн 1000 и 1100: у второй остаётся бюджет
+    // сверх минимального, поэтому пропуск повтора сюда не вмешивается.
+    const clock = [1000, 1000, 1000, 1012, 1000, 1100, 5000, 5000, 5033];
     let tick = 0;
-    vi.spyOn(Date, "now").mockImplementation(() => clock[tick++] ?? 5033);
+    vi.spyOn(Date, "now").mockImplementation(() => (tick < clock.length ? clock[tick++] : 5033));
 
     await expect(
       service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
