@@ -998,7 +998,8 @@ describe("AIService per-attempt history (D-010)", () => {
       service.analyze({ text: "Текст", leadId: mockLeadId }, adminUser),
     ).rejects.toMatchObject({ code: "AI_PROVIDER_ERROR" });
 
-    expect(tick).toBe(7);
+    // 8 обращений: по 4 на попытку (дедлайн, remaining, start, замер/wait).
+    expect(tick).toBe(8);
     expect(createCalls().map(([arg]) => arg.data.durationMs)).toEqual([12, 33]);
   });
 
