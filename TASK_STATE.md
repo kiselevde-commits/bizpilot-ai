@@ -71,6 +71,8 @@ Remaining: независимый security sign-off (n8n production gate заб�
 
 **Минимальный путь до «завершения»:** решения владельца (п.2 выше) + security sign-off + ENVIRONMENT_BLOCKER. Оценка — 3-4 сессии.
 
+**Процессный долг:** фичи — на feature-branches + PR, master держать зелёным. Сейчас фичи идут на master → лента GitHub в красном на каждой итерации разработки. Merge-gate #12 включён, но защищает только финальное состояние, не процесс.
+
 ## Не забыть
 - Коммитить только с разрешения владельца (AGENTS.md §10); изменения пунктов б/в держатся в рабочем дереве без коммита.
 - integrationStatus: при enabled+config показывает фактический Integration.status (ERROR виден в UI).
