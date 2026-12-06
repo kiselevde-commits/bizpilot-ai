@@ -44,26 +44,94 @@ const RETRY_BASE_DELAY_MS = 500;
 const MAX_RETRY_DELAY_MS = 30_000;
 
 /**
+ * Relative width of the randomised backoff window.
+ *
+ * A retry storm from many workspaces hitting the same rate-limited provider
+ * would otherwise line up on identical delays. 40% is wide enough to spread
+ * clients apart while still keeping the order of magnitude predictable.
+ */
+const BACKOFF_JITTER_RATIO = 0.4;
+
+/**
+ * Normalises the retry attempt index: negatives become 0, NaN becomes 0 and
+ * a non-finite positive value saturates the exponent so the caller ends up at
+ * the hard cap instead of Infinity. Fractional values are floored.
+ */
+function normalizeAttempt(attempt: number): number {
+  if (typeof attempt !== "number" || Number.isNaN(attempt)) {
+    return 0;
+  }
+
+  if (attempt <= 0) {
+    return 0;
+  }
+
+  if (!Number.isFinite(attempt)) {
+    return Number.POSITIVE_INFINITY;
+  }
+
+  return Math.floor(attempt);
+}
+
+/**
+ * Applies symmetric jitter to an exponential delay.
+ *
+ * The factor spans [1 - ratio/2, 1 + ratio/2], so `random() = 0` yields 0.8x,
+ * `random() = 0.5` yields exactly 1x (deterministic for tests) and
+ * `random() = 1` yields 1.2x of the nominal delay.
+ */
+function applyJitter(delayMs: number, ratio: number, random: () => number): number {
+  const sample = random();
+  const normalized = Number.isFinite(sample) ? Math.min(Math.max(sample, 0), 1) : 0.5;
+  const factor = 1 - ratio / 2 + normalized * ratio;
+  return delayMs * factor;
+}
+
+/**
  * Delay before the next provider attempt.
  *
- * A provider-supplied Retry-After wins (clamped to MAX_RETRY_DELAY_MS);
- * otherwise the delay grows exponentially as base * 2^attempt. The caller
- * still caps the result at the shared deadline budget, so this helper stays
- * pure and unit-testable.
+ * Two branches with deliberately different behaviour:
+ *
+ * 1. Retry-After present (> 0, finite). The provider told us when it is ready
+ *    to serve us again, so the delay is honoured verbatim and NOT jittered:
+ *    shortening it would hammer a throttled provider and lengthening it would
+ *    waste budget we do not own. Only the hard cap applies.
+ *
+ * 2. No Retry-After. The delay grows exponentially as `base * 2^attempt` and
+ *    is then jittered by BACKOFF_JITTER_RATIO:
+ *        delay = exponential * (1 - ratio/2 + random() * ratio)
+ *    so concurrent clients do not retry in lockstep. `random` is injectable
+ *    (defaults to Math.random) to keep this helper pure and deterministic in
+ *    unit tests without mocking globals.
+ *
+ * In both branches MAX_RETRY_DELAY_MS is applied AFTER the jitter, so the cap
+ * can never be exceeded. The caller still clamps the result to the shared
+ * deadline budget, so this helper knows nothing about budgets and stays pure.
  */
 export function computeBackoffMs(input: {
   attempt: number;
   retryAfterMs?: number | null;
   baseDelayMs?: number;
+  random?: () => number;
 }): number {
   const base = input.baseDelayMs ?? RETRY_BASE_DELAY_MS;
-  const exponential = base * 2 ** Math.max(0, input.attempt);
+  const attempt = normalizeAttempt(input.attempt);
+  const random = input.random ?? Math.random;
+
   const requested =
     typeof input.retryAfterMs === "number" && Number.isFinite(input.retryAfterMs) && input.retryAfterMs > 0
       ? input.retryAfterMs
       : 0;
-  const chosen = requested > 0 ? requested : exponential;
-  return Math.min(chosen, MAX_RETRY_DELAY_MS);
+
+  if (requested > 0) {
+    // Provider-supplied deadline: respected as-is, never jittered.
+    return Math.min(requested, MAX_RETRY_DELAY_MS);
+  }
+
+  const exponential = base * 2 ** attempt;
+  const jittered = applyJitter(exponential, BACKOFF_JITTER_RATIO, random);
+
+  return Math.min(jittered, MAX_RETRY_DELAY_MS);
 }
 
 function sleep(ms: number): Promise<void> {

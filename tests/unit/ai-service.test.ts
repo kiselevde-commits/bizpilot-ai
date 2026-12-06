@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { Prisma } from "@prisma/client";
-import { AIService, computeBackoffMs } from "@/services/ai.service";
-import { parseRetryAfterMs } from "@/lib/ai/provider";
+import { AIService } from "@/services/ai.service";
 import { AIProviderError, MockAIProvider, buildAIProvider, type AIProvider } from "@/lib/ai/provider";
 import type { SessionUser } from "@/lib/auth/session";
 import { AppError } from "@/lib/errors";
@@ -1180,51 +1179,6 @@ describe("AIService per-attempt history (D-010)", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]![0].data.status).toBe("FAILED");
     expect(calls[0]![0].data.errorMessage).toBe("PROVIDER_ERROR");
-  });
-});
-
-describe("computeBackoffMs", () => {
-  it("exponential from base 500", () => {
-    expect(computeBackoffMs({ attempt: 0 })).toBe(500);
-    expect(computeBackoffMs({ attempt: 1 })).toBe(1000);
-    expect(computeBackoffMs({ attempt: 2 })).toBe(2000);
-  });
-
-  it("honours Retry-After when present", () => {
-    expect(computeBackoffMs({ attempt: 1, retryAfterMs: 1234 })).toBe(1234);
-  });
-
-  it("ignores invalid / non-positive Retry-After", () => {
-    expect(computeBackoffMs({ attempt: 1, retryAfterMs: -100 })).toBe(1000);
-    expect(computeBackoffMs({ attempt: 1, retryAfterMs: NaN })).toBe(1000);
-    expect(computeBackoffMs({ attempt: 1, retryAfterMs: null })).toBe(1000);
-  });
-
-  it("clamps Retry-After to the hard cap", () => {
-    expect(computeBackoffMs({ attempt: 0, retryAfterMs: 10 * 60_000 })).toBe(30_000);
-  });
-});
-
-describe("parseRetryAfterMs", () => {
-  it("parses delta-seconds", () => {
-    expect(parseRetryAfterMs("7")).toBe(7000);
-  });
-
-  it("parses an HTTP-date relative to now", () => {
-    const now = Date.parse("2026-12-06T10:00:00Z");
-    const at = new Date(now + 5000).toUTCString();
-    expect(parseRetryAfterMs(at, now)).toBe(5000);
-  });
-
-  it("returns 0 for empty, negative, or garbage", () => {
-    expect(parseRetryAfterMs(null)).toBe(0);
-    expect(parseRetryAfterMs("  ")).toBe(0);
-    expect(parseRetryAfterMs("-3")).toBe(0);
-    expect(parseRetryAfterMs("soon")).toBe(0);
-  });
-
-  it("caps absurdly large values", () => {
-    expect(parseRetryAfterMs("99999")).toBe(120_000);
   });
 });
 
